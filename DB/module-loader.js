@@ -2,8 +2,8 @@
 (() => {
     'use strict';
 
-    const API_VERSION = 10;
-    const LOADER_VERSION = 'r2-workshop-9';
+    const API_VERSION = 11;
+    const LOADER_VERSION = 'r2-workshop-10';
     const LIST_KEY = 'rp_hub_workshop_modules_v1';
     // ctx.ui.addStyle(css, { early: true }) 的样式存在插件自己 storage 里的这个名字下，随卸载清理、随云同步走。
     const EARLY_STYLE_NAME = 'early-style';
@@ -49,6 +49,7 @@
         generationWatch: null,
         chatRequestHandlers: new Set(),
         fetchWrapped: false,
+        ownRequests: 0,
         composerButtons: [],
         earlyStyles: new Map(),
         attachments: [],
@@ -56,6 +57,7 @@
         services: new Map(),
         hooks: { functions: null, handlers: new Map() },
         pages: new Map(),
+        navEntries: new Set(),
         pageWatch: null,
         workshopIndex: null,
         listeners: {
@@ -456,6 +458,21 @@
         page.cleanup = null;
         page.root?.remove();
         page.root = null;
+    }
+
+    // API 11：导航菜单里加一个点了就执行的入口，给不占整页的完整功能用（比如从侧边滑出的工作台）；每个插件一个，名字可以随时改（比如带上进行中的数量）。
+    function addNavEntry(owner, options) {
+        if (!options || typeof options.onClick !== 'function') throw new TypeError('nav entry onClick must be a function');
+        const label = String(options.label || '').trim();
+        if (!label) throw new TypeError('nav entry label is required');
+        if (state.navEntries.has(owner)) throw new Error('每个插件只能有一个导航入口');
+        state.navEntries.add(owner);
+        const entry = globalThis.RPHubNavAdapter?.registerEntry({
+            id: `entry-${owner}`, label, iconPaths: Array.isArray(options.iconPaths) ? options.iconPaths.map(String) : [],
+            attributes: { 'data-rph-workshop-nav-entry': owner }, waitForClose: true,
+            onClick: () => safeCall(`nav entry for ${owner}`, options.onClick)
+        });
+        return Object.freeze({ setLabel: (text) => entry?.update({ label: String(text || '').trim() || label }) });
     }
 
     // 插件入口集中在「模块管理」面板顶部，不逐个放进导航菜单；装多少插件，导航菜单都不会变长。
@@ -985,7 +1002,7 @@
             const url = typeof input === 'string' ? input : input?.url || '';
             let body = null;
             try { if (typeof init?.body === 'string' && /chat\/completions/i.test(url)) body = JSON.parse(init.body); } catch (_) { /* 非 JSON 请求原样发送 */ }
-            if (isMainChatRequest(url, body)) {
+            if (!state.ownRequests && isMainChatRequest(url, body)) {
                 for (const handler of [...state.chatRequestHandlers]) {
                     try {
                         const draft = structuredClone(body);
@@ -999,6 +1016,14 @@
             }
             return Reflect.apply(nativeFetch, this, [input, init]);
         };
+    }
+
+    // API 11：插件自己直接发给 AI 接口的请求放在 send 里发（在 send 里同步调用 fetch），不交给 onChat 改写，内容原样发出。
+    function ownRequest(send) {
+        if (typeof send !== 'function') throw new TypeError('own request sender must be a function');
+        state.ownRequests += 1;
+        try { return send(); }
+        finally { state.ownRequests -= 1; }
     }
 
     function onChatRequest(id, callback) {
@@ -1232,6 +1257,7 @@
                 addSidebarEntry: (options) => addSidebarEntry(id, options),
                 addComposerButton: (options) => addComposerButton(id, options),
                 addPage: (options) => addPage(id, options),
+                addNavEntry: (options) => addNavEntry(id, options),
                 addStyle: (css, options) => addStyle(id, css, options),
                 attach: (options) => attach(id, options),
                 openPanel
@@ -1256,7 +1282,8 @@
                 saveChatHistory
             },
             requests: {
-                onChat: callback => onChatRequest(id, callback)
+                onChat: callback => onChatRequest(id, callback),
+                own: ownRequest
             },
             // API 5：生图接口和生图参数，由生图模块（DB/image-module.js）实现。
             image: {

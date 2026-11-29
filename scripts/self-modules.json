@@ -39,6 +39,9 @@
     "src/server/self-updates.js",
     "src/server/feedback.js",
     "src/server/forum-cards.js",
+    "src/server/videos/head.js",
+    "src/server/videos/upstream.js",
+    "src/server/videos/tail.js",
     "src/server/routes.js"
   ],
   "DB/char-store.js": [
@@ -69,6 +72,11 @@
   ],
   "DB/modules/custom-image.js": [
     "src/DB/modules/custom-image.js"
+  ],
+  "DB/modules/h3-video.js": [
+    "src/DB/modules/h3-video/head.js",
+    "src/DB/modules/h3-video/upstream.js",
+    "src/DB/modules/h3-video/tail.js"
   ],
   "DB/modules/multi-provider.js": [
     "src/DB/modules/multi-provider.js"

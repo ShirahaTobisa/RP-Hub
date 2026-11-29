@@ -106,6 +106,8 @@ await ctx.persistence.track('import', async () => {
   页面标题栏和手机上打开导航的按钮由加载器提供，插件在 `render(body)` 里画内容，可以返回一个清理函数，离开页面时调用。
   返回 `{ open() }`，可以用代码打开这个页面。每个插件只能有一个页面；普通插件仍用 `addSidebarEntry`，别让导航菜单变长。
   例子见 `DB/modules/character-voice.js`（角色语音设置页）。
+- `addNavEntry({ label, iconPaths, onClick })`（API 11）给不占整页的完整功能用，比如从侧边滑出的工作台：导航菜单里多一个入口，点了先关导航再调用 `onClick`。
+  返回 `{ setLabel(text) }`，可以随时改入口上的字（比如带上进行中的数量）。每个插件只能有一个。例子见 `DB/modules/h3-video.js`。
 
 - `addStyle(css, { early })`（API 10）给页面加一段样式，返回 `{ set(css), remove() }`。`early: true` 的那份由加载器记在本机（每个插件一份，最多 64KB），
   下次打开页面时第一帧就生效，那时插件还没加载，换配色不会先闪一下默认的；之后不传 `css`（`addStyle(null, { early: true })`）就沿用记下的那份。
@@ -173,6 +175,10 @@ async 函数。记忆总结、二次压缩和 UI 变量分析等副请求不会�
 
 多个插件按登记顺序依次处理；某个 `handler` 抛错时只丢弃它这次的改动，请求照常发出。
 不要再自己替换 `window.fetch`。
+
+`own(send)`（API 11）：插件自己直接发给 AI 接口的请求（要流式输出、要自己看 `finish_reason` 这类 `ctx.ai` 给不了的情况），放在 `send` 里发，
+在 `send` 里同步调用 `fetch` 并把结果返回。这样页面正在生成回复时，加载器也不会把它当成主聊天请求交给别的插件的 `onChat` 改写，内容原样发出。
+例子见 `DB/modules/h3-video.js`（开头把插件里的 `fetch` 整个包了一层）。
 
 ```js
 ctx.requests.onChat(body => {

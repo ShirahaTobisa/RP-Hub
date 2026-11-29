@@ -68,6 +68,8 @@ const args = [
     '--port', String(port),
     '--persist-to', persist,
     '--compatibility-date', '2026-06-06',
+    '--r2', 'RP_SYNC_R2',
+    '--binding', 'RP_SYNC_PASSWORD=smoke-pass',
     '--log-level', 'error',
     '--show-interactive-dev-session=false'
 ];
@@ -115,6 +117,19 @@ try {
     assert.match(charStoreResponse.headers.get('content-type') || '', /javascript/i);
     assert.match(charStore, /RPHubCharStore/);
     assert.doesNotMatch(charStore, /<html/i);
+
+    // H3 视频的接口在真的运行环境里：比对口令、签 Cookie、列 R2（视频服务本身这里连不到）。
+    const h3 = (route, init) => fetch(`${baseUrl}/__h3${route}`, init);
+    const auth = (passphrase) => h3('/api/auth', { method: 'POST', headers: { 'content-type': 'application/json', origin: baseUrl }, body: JSON.stringify({ passphrase }) });
+    const h3Status = await (await h3('/api/status')).json();
+    assert.deepEqual([h3Status.authRequired, h3Status.authenticated, h3Status.r2Enabled], [true, false, true]);
+    assert.equal((await auth('wrong')).status, 401);
+    const cookie = (await auth('smoke-pass')).headers.getSetCookie()[0].split(';')[0];
+    assert.match(cookie, /^__h3_auth=v1\./);
+    const h3Library = await h3('/api/library', { headers: { cookie } });
+    assert.deepEqual([h3Library.status, (await h3Library.json()).totalCount], [200, 0]);
+    assert.equal((await h3('/api/library')).status, 401);
+    assert.equal((await h3('/media/1?kind=video', { headers: { cookie } })).status, 503, 'no card configured and nothing archived');
 
     console.log(JSON.stringify({
         ok: true,

@@ -109,6 +109,7 @@
                 addSidebarEntry: (options) => addSidebarEntry(id, options),
                 addComposerButton: (options) => addComposerButton(id, options),
                 addPage: (options) => addPage(id, options),
+                addNavEntry: (options) => addNavEntry(id, options),
                 addStyle: (css, options) => addStyle(id, css, options),
                 attach: (options) => attach(id, options),
                 openPanel
@@ -133,7 +134,8 @@
                 saveChatHistory
             },
             requests: {
-                onChat: callback => onChatRequest(id, callback)
+                onChat: callback => onChatRequest(id, callback),
+                own: ownRequest
             },
             // API 5：生图接口和生图参数，由生图模块（DB/image-module.js）实现。
             image: {

@@ -198,6 +198,7 @@ const STORAGE_CATEGORIES = [
     [`${IMAGE_THUMB_PREFIX}/`, 'thumbs', '缩略图'],
     [`${IMAGE_PREFIX}/`, 'imageMeta', '生图记录'],
     ['rp-sync/', 'sync', '云同步数据'],
+    ['rp-h3/', 'videos', '视频'],
     [`${APP_UPDATE_PREFIX}/`, 'appUpdate', '程序更新文件']
 ];
 
@@ -315,7 +316,7 @@ button,input,a{font:inherit;color:inherit}.hidden{display:none!important}svg{wid
 </div></div><div id="scroll" class="scroll"><div id="notice" class="notice"></div><div id="gallery" class="gallery"></div><div id="sentinel"></div></div></main>
 <div id="selectBar" class="select-bar hidden"><span id="selectCount">已选 0 张</span><button id="selectAll" class="btn">全选</button><button id="cancelSelect" class="btn">取消</button><button id="deleteSelected" class="btn danger-fill" disabled>删除</button></div>
 </section>
-<section id="viewer" class="viewer hidden"><div class="viewer-top"><span id="viewerInfo"></span><div class="actions"><a id="viewerDownload" class="btn" download>下载</a><button id="viewerDelete" class="btn danger">删除</button><button id="closeViewer" class="btn">关闭</button></div></div><button id="prev" class="nav prev" aria-label="上一张">‹</button><img id="viewerImage" alt=""><button id="next" class="nav next" aria-label="下一张">›</button></section>
+<section id="viewer" class="viewer hidden"><div class="viewer-top"><span id="viewerInfo"></span><div class="actions"><a id="viewerDownload" class="btn" download>下载</a><button id="viewerVideo" class="btn hidden">生成视频</button><button id="viewerDelete" class="btn danger">删除</button><button id="closeViewer" class="btn">关闭</button></div></div><button id="prev" class="nav prev" aria-label="上一张">‹</button><img id="viewerImage" alt=""><button id="next" class="nav next" aria-label="下一张">›</button></section>
 <div id="dialog" class="dialog hidden"><div class="dialog-box" role="dialog" aria-modal="true"><h3 id="dialogTitle"></h3><p id="dialogText"></p><div class="dialog-actions"><button id="dialogCancel" class="btn">取消</button><button id="dialogOk" class="btn danger-fill">删除</button></div></div></div>
 <script>
 var passwordStorageKey='rp_hub_sync_password_v1',themeStorageKey='rphub-appearance',blurStorageKey='rph_image_admin_blur',ALL='__all__',STORAGE='__storage__',BATCH=60,EXPORT_WARN_BYTES=500*1024*1024;
@@ -383,6 +384,9 @@ characters.onclick=function(e){var item=e.target.closest('[data-group]');if(item
 gallery.onclick=function(e){var node=e.target.closest('.photo');if(!node)return;var index=Number(node.dataset.index),img=images()[index];if(!img)return;if(selecting){if(selected.has(img.key))selected.delete(img.key);else selected.add(img.key);node.classList.toggle('selected');syncSelectBar();}else openViewer(index);};
 gallery.addEventListener('load',function(e){if(e.target.dataset&&e.target.dataset.needsThumb){delete e.target.dataset.needsThumb;queueThumb(e.target);}},true);
 $('viewerDelete').onclick=function(){var img=images()[viewIndex];if(!img)return;var at=viewIndex;remove([img.key],'删除图片','删除后无法恢复。').then(function(done){if(!done)return;if(images().length)openViewer(Math.min(at,images().length-1));else closeViewer();});};
+// 装了「H3 视频」插件时，看大图可以带着这张图回主页面生成视频（主页面的插件认地址里的 #h3Image）。
+try{if(JSON.parse(stored('rp_hub_workshop_modules_v1')||'[]').some(function(m){return m.id==='h3-video'&&m.enabled;}))$('viewerVideo').classList.remove('hidden');}catch(_){}
+$('viewerVideo').onclick=function(){var img=images()[viewIndex];if(img)top.location.href='/#h3Image='+encodeURIComponent(img.key)+'&h3Char='+encodeURIComponent(img.characterName||'');};
 $('closeViewer').onclick=closeViewer;$('prev').onclick=function(){step(-1);};$('next').onclick=function(){step(1);};
 viewer.onclick=function(e){if(e.target===viewer)closeViewer();};
 var touchX=null;viewer.addEventListener('touchstart',function(e){touchX=e.touches[0].clientX;},{passive:true});viewer.addEventListener('touchend',function(e){if(touchX===null)return;var dx=e.changedTouches[0].clientX-touchX;touchX=null;if(Math.abs(dx)>50)step(dx<0?1:-1);});

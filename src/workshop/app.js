@@ -171,7 +171,7 @@
             const url = typeof input === 'string' ? input : input?.url || '';
             let body = null;
             try { if (typeof init?.body === 'string' && /chat\/completions/i.test(url)) body = JSON.parse(init.body); } catch (_) { /* 非 JSON 请求原样发送 */ }
-            if (isMainChatRequest(url, body)) {
+            if (!state.ownRequests && isMainChatRequest(url, body)) {
                 for (const handler of [...state.chatRequestHandlers]) {
                     try {
                         const draft = structuredClone(body);
@@ -185,6 +185,14 @@
             }
             return Reflect.apply(nativeFetch, this, [input, init]);
         };
+    }
+
+    // API 11：插件自己直接发给 AI 接口的请求放在 send 里发（在 send 里同步调用 fetch），不交给 onChat 改写，内容原样发出。
+    function ownRequest(send) {
+        if (typeof send !== 'function') throw new TypeError('own request sender must be a function');
+        state.ownRequests += 1;
+        try { return send(); }
+        finally { state.ownRequests -= 1; }
     }
 
     function onChatRequest(id, callback) {

@@ -1,4 +1,4 @@
-// 接口示范 mod：把 RP-Hub 测试版插件接口（API 10）的每一项各用一次，写插件时照着抄。
+// 接口示范 mod：把 RP-Hub 测试版插件接口（API 11）的每一项各用一次，写插件时照着抄。
 // 默认不改动任何聊天内容；“请求改写示范”要在面板里手动打开。
 (() => {
     'use strict';
@@ -88,6 +88,8 @@
 
             // ⑭ ctx.ui.addPage（API 8）：给完整的新功能用的整页（导航菜单里单独一项），这里不用，免得示范插件占导航；
             //    写法见 DB/modules/character-voice.js。普通插件像下面这样放进「模块管理」就行。
+            // ⑳ ctx.ui.addNavEntry（API 11）：导航菜单里加一个点了就执行的入口，给不占整页的完整功能用（比如侧边滑出的工作台），这里同样不用；
+            //    ctx.requests.own（API 11）：插件自己直接发给 AI 接口的请求放在它里面发，别的插件的 onChat 改写不到。两样的写法都见 DB/modules/h3-video.js。
             // ⑮ ctx.app.saveChatHistory（API 9）：改过 chatHistory 里的消息正文以后调一下，RPH 才会把聊天记录存盘；这里不改消息，不用。
             // ⑨ ctx.ui.addSidebarEntry + openPanel + toast，⑩ ctx.appDb 只读查询
             ctx.ui.addSidebarEntry({
