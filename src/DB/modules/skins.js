@@ -11,6 +11,8 @@
     'use strict';
 
 /* @shared/skin-art */
+/* @shared/skin-layouts */
+/* @shared/skin-reading */
 
     const SKINS = [
         // 配色取自角色身上：挂绳的钴蓝、眼睛的金、针织衫的炭蓝。
@@ -234,10 +236,11 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
         // 选中的皮肤来自还没加载的插件：先留着上次的样式，等它登记。
         if (id && !skin) return;
         if (applied && applied.id !== id) call(applied.remove);
-        palette = skin ? paletteCss(skin) : '';
+        const layout = LAYOUTS.find(([key]) => key === setting('layout')) || LAYOUTS[0];
+        palette = skin ? paletteCss(skin) : layout[2] ? paletteCss({ accent: layout[2] }) : '';
         const has = { splash: artOf(skin).length, backdrop: artOf(skin).length, chat: artOf(skin).length, icons: skin?.icons };
         const fade = Number.isFinite(skin?.fade) ? `:root{--rph-skin-fade:${skin.fade / 100}}` : '';
-        style.set(skin ? [palette, ...OPTIONS.map(([key]) => (has[key] && setting(key) !== 'off' ? CSS[key] : '')), fade, skin.css || ''].join('\n') : '');
+        style.set([palette, ...(skin ? OPTIONS.map(([key]) => (has[key] && setting(key) !== 'off' ? CSS[key] : '')) : []), fade, skin?.css || '', layoutCss(layout[0]), readingCss()].filter(Boolean).join('\n'));
         paintFrames();
         if (applied?.id !== id) showArt(skin);
         if (skin?.icons) root.style.setProperty('--rph-skin-icons', `url("${skin.icons}")`); else root.style.removeProperty('--rph-skin-icons');
@@ -436,7 +439,8 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
         ctx = context;
         style = ctx.ui.addStyle(null, { early: true });
         document.querySelector('.entry-transition')?.addEventListener('click', leaveSplash);
-        document.addEventListener('load', (event) => { if (event.target.tagName === 'IFRAME') paintFrames([event.target]); }, true);
+        document.addEventListener('load', (event) => { if (event.target.tagName === 'IFRAME') { paintFrames([event.target]); if (event.target.closest('.chat-view-root')) { const row = event.target.closest('[data-chat-index]'); scheduleCards(row ? [row] : undefined); } } }, true);
+        new MutationObserver(() => { apply(); scheduleCards(); }).observe(root, { attributes: true, attributeFilter: ['data-app-theme'] });
         // 上次的配色已经由加载器在第一帧放好了；这里读出自己放的图和下载过的皮肤，再按现在的官方配色重算一遍。
         const read = (key) => ctx.data.get(key).catch((error) => { ctx.log(`${key} 读取失败`, error); return null; });
         Promise.all([read('photos'), read('photo-spots'), ...downloaded().map((id) => read(`skin:${id}`))]).then(([saved, savedSpots, ...packs]) => {
@@ -455,7 +459,7 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
     const element = (tag, className, text) => Object.assign(document.createElement(tag), { className: className || '', textContent: text || '' });
     function refresh() {
         for (const body of pickers) {
-            if (body.isConnected) renderPicker(body); else pickers.delete(body);
+            if (body.isConnected || body.closest('[data-rph-workshop-attach=skins]')) renderPicker(body); else pickers.delete(body);
         }
     }
 
@@ -597,6 +601,35 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
             toggle.append(checkbox, element('span', 'settings-toggle'), document.createTextNode(text));
             body.appendChild(toggle);
         }
+        body.appendChild(element('div', 'rph-skin-shop-title rph-skin-row', '布局风格'));
+        const layouts = element('div', 'rph-layout-grid');
+        for (const [id, name] of LAYOUTS) {
+            const button = element('button', 'rph-layout-card');
+            button.type = 'button';
+            button.dataset.layout = id;
+            button.setAttribute('aria-pressed', String((setting('layout') || 'classic') === id));
+            const preview = element('span', 'rph-layout-preview');
+            preview.append(element('i'), element('i'));
+            button.append(preview, document.createTextNode(name));
+            button.addEventListener('click', () => { ctx.storage.set('layout', id === 'classic' ? '' : id); syncLayoutView(); apply(); refresh(); });
+            layouts.appendChild(button);
+        }
+        body.appendChild(layouts);
+        const controls = element('div', 'rph-reading-controls');
+        const control = (key, title, options) => {
+            const label = element('label', '', title);
+            const select = element('select');
+            select.dataset.reading = key;
+            for (const [value, name] of options) select.add(new Option(name, value));
+            select.value = setting('reading-' + key);
+            select.addEventListener('change', () => { ctx.storage.set('reading-' + key, select.value); apply(); });
+            label.appendChild(select);
+            controls.appendChild(label);
+        };
+        control('size', '正文字号（调整后覆盖官方设置）', [['', '跟随官方'], ...Array.from({ length: 15 }, (_, i) => [String(i + 10), (i + 10) + 'px'])]);
+        control('font', '正文字体', [['', '跟随官方'], ['sans', '黑体'], ['serif', '宋体'], ['rounded', '圆体']]);
+        control('scale', '全局缩放', [['', '跟随官方'], ...Array.from({ length: 41 }, (_, i) => [String(i + 80), (i + 80) + '%'])]);
+        body.appendChild(controls);
         if (MIRROR) renderShop(body);
     }
 
@@ -789,7 +822,7 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
     }
 
     RPHubSDK.register({
-        id: 'skins', name: '皮肤', version: '1.3.2', requiresApi: 10,
+        id: 'skins', name: '皮肤', version: '1.4.0', requiresApi: 10,
         beforeMount({ ctx: context }) {
             start(context);
             // 页面挂上后就收起开屏，至少显示 1.6 秒，不用等插件全部就绪。
@@ -799,7 +832,10 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
             start(context);
             // 第一次安装时还没排到挂载前加载，在这里收。
             leaveSplash();
-            ctx.ui.addStyle(PICKER_CSS);
+            ctx.ui.addStyle(PICKER_CSS + LAYOUT_PICKER_CSS);
+            ctx.app.watch(() => `${ctx.app.get('currentView')} ${cardKey()}`, () => { watchCards(); requestAnimationFrame(syncLayoutView); }, { immediate: true });
+            ctx.app.watch(() => ctx.app.get('showChatModelSelector'), () => requestAnimationFrame(ensureCardControl), { immediate: true });
+            ctx.events.on('chat-mutation', ({ dirtyRows }) => scheduleCards(dirtyRows));
             ctx.ui.addSidebarEntry({ label: '皮肤', onClick: () => ctx.ui.openPanel({ title: '皮肤', render: renderPicker }) });
             ctx.ui.attach({
                 anchor: () => document.querySelector('.settings-view:not([data-rph-workshop-page]) .settings-stack'),

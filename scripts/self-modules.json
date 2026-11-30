@@ -81,6 +81,9 @@
   "DB/modules/multi-provider.js": [
     "src/DB/modules/multi-provider.js"
   ],
+  "DB/modules/library-tools.js": [
+    "src/DB/modules/library-tools.js"
+  ],
   "DB/modules/nai2api-web.js": [
     "src/DB/modules/nai2api-web.js"
   ],
@@ -93,6 +96,9 @@
   "DB/modules/run-log.js": [
     "src/DB/modules/run-log.js"
   ],
+  "DB/modules/reading-tools.js": [
+    "src/DB/modules/reading-tools.js"
+  ],
   "DB/modules/site-backup.js": [
     "src/DB/modules/site-backup.js"
   ],
@@ -101,6 +107,9 @@
   ],
   "DB/modules/storage-manager.js": [
     "src/DB/modules/storage-manager.js"
+  ],
+  "DB/modules/story-director.js": [
+    "src/DB/modules/story-director.js"
   ],
   "DB/modules/tts-reader.js": [
     "src/DB/modules/tts-reader.js"
