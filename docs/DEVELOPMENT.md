@@ -41,9 +41,7 @@ npm run test:browser
 
 ## 历史资料
 
-测旧底稿（1.7.5、1.8.x、1.9.5）或要读本机旧资料（兄弟目录 `R2`、`R2-rebuild-pics`、旧发布 ZIP、对照证据）的测试已挪到 `tests/archive/`，不再运行。
-
-`scripts/rebuild.mjs` 同样是历史重建工具，会读取兄弟目录；它不是当前主线的常规构建命令。日常使用 `npm run build` 即可。
+`scripts/rebuild.mjs` 是历史重建工具，会读取兄弟目录；它不是当前主线的常规构建命令。日常使用 `npm run build` 即可。
 
 ## H3 视频（改编自上游）
 

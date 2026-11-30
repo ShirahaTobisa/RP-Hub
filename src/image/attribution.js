@@ -349,28 +349,3 @@
         return true;
     }
 
-    async function refreshCharacterContext(force = false) {
-        const options = typeof force === 'object' ? force : {
-            forceCatalog: Boolean(force),
-            reloadRecords: Boolean(force),
-            forceChat: Boolean(force)
-        };
-        const catalog = await readCharacterCatalog({ force: Boolean(options.forceCatalog) });
-        if (!catalog.selected) {
-            if (options.forceCatalog) await activateCharacterContext(null);
-            return;
-        }
-        if (String(state.character?.uuid || '') === String(catalog.selected.uuid || '')
-            && !options.reloadRecords && !options.forceChat) {
-            state.character = {
-                uuid: String(catalog.selected.uuid || ''),
-                name: String(catalog.selected.name || '未命名角色')
-            };
-            return;
-        }
-        await activateCharacterContext(catalog.selected, {
-            reloadRecords: Boolean(options.reloadRecords),
-            forceChat: Boolean(options.forceChat)
-        });
-    }
-

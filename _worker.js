@@ -644,63 +644,6 @@ async function readLimitedBody(body, maxBytes, label, emptyStatus = 400, expecte
     return bytes.subarray(0, total);
 }
 
-function createLimitedBodyStream(body, maxBytes, label, emptyStatus = 400, timeoutMs = 0) {
-    if (!body || typeof body.getReader !== 'function') {
-        throw createHttpError(`${label}为空`, emptyStatus);
-    }
-    const reader = body.getReader();
-    const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
-    let total = 0;
-    let failure = null;
-    let released = false;
-    const release = () => {
-        if (released) return;
-        released = true;
-        reader.releaseLock();
-    };
-    const stream = new ReadableStream({
-        async pull(controller) {
-            try {
-                const next = await readStreamChunk(reader, deadline, label);
-                if (next.done) {
-                    if (total === 0) throw createHttpError(`${label}为空`, emptyStatus);
-                    release();
-                    controller.close();
-                    return;
-                }
-                const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value);
-                const required = total + chunk.byteLength;
-                if (required > maxBytes) {
-                    throw createHttpError(`${label}过大：${required}/${maxBytes}`, 413);
-                }
-                total = required;
-                controller.enqueue(chunk);
-            } catch (error) {
-                failure = error;
-                try {
-                    await reader.cancel(error);
-                } catch {
-                    // The upstream stream may already be closed.
-                }
-                release();
-                controller.error(error);
-            }
-        },
-        async cancel(reason) {
-            try {
-                await reader.cancel(reason);
-            } finally {
-                release();
-            }
-        }
-    });
-    return {
-        stream,
-        get bytes() { return total; },
-        get error() { return failure; }
-    };
-}
-
 async function handleImageRender(request, env) {
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST' && request.method !== 'PUT') {
         return error('Method not allowed.', 405);
