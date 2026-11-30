@@ -6,7 +6,7 @@ async function forwardFeedback(env, path, payload) {
     if (!base) throw createHttpError('分发站已关闭，请下载报告', 409);
     const response = await fetch(base + '/api/feedback/' + path, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(8000), redirect: 'error'
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(8000), redirect: 'manual'
     });
     if (!response.ok) throw createHttpError('分发站暂时不可用，请稍后重试', 502);
     return response.json();

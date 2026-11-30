@@ -16,6 +16,7 @@ const tests = [
     'bootstrap-sync.test.mjs',
     'offline-backup-converter.test.mjs',
     'self-update.test.mjs',
+    'feedback-runtime.test.mjs',
     'image-storage.test.mjs',
     'nai2api-plugin.test.mjs',
     'custom-image-plugin.test.mjs',

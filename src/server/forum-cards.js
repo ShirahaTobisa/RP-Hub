@@ -11,7 +11,7 @@ function parseForumTime(value) {
 
 async function searchForumCards(name, zone) {
     const params = new URLSearchParams({ q: name, zone, limit: '10' });
-    const response = await fetch(`${FORUM_BASE}/api/cards?${params}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    const response = await fetch(`${FORUM_BASE}/api/cards?${params}`, { signal: AbortSignal.timeout(8000), redirect: 'manual' });
     if (!response.ok) throw new Error('万相广场暂时不可用');
     const cards = await response.json();
     return Array.isArray(cards) ? cards.filter((card) => String(card?.name || '').trim() === name) : [];
