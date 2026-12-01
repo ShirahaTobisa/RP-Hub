@@ -12,6 +12,8 @@ const userScript = `// ==UserScript==
 // @name 云同步脚本
 // @version 1.0
 // @run-at document-start
+// @require https://fixture.invalid/first.js
+// @require https://fixture.invalid/second.js
 // ==/UserScript==
 const previous = GM_getValue('saved', null);
 if (previous === null) GM_setValue('saved', { count: 7 });
@@ -21,9 +23,9 @@ GM_deleteValue('temporary');
 const style = GM_addStyle('.userscript-fixture { color: red; }');
 unsafeWindow.__userscriptFixture = { previous, listed, remaining: GM_listValues(), name: GM_info.script.name,
   version: GM_info.script.version, sameWindow: unsafeWindow === window, style: style.tagName, state: document.readyState,
-  appMounted: !!document.querySelector('#app')?.__vue_app__ };
+  appMounted: !!document.querySelector('#app')?.__vue_app__, dependencies: globalThis.__userscriptDependencies };
 GM_xmlhttpRequest({ url: '/fixture-userscript', responseType: 'json', onload: r => { unsafeWindow.__userscriptFixture.response = r.response; } });
-GM_xmlhttpRequest({ url: '/fixture-userscript-failure', onerror: () => { unsafeWindow.__userscriptFixture.failed = true; } });`;
+GM_xmlhttpRequest({ url: 'https://script-api.example.test/fixture-userscript-failure', responseType: 'json', onload: r => { unsafeWindow.__userscriptFixture.proxied = { response: r.response, status: r.status, finalUrl: r.finalUrl, headers: r.responseHeaders }; } });`;
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 const report = { passed: [], pageErrors: [], blocked: [], snapshots: [] };
@@ -32,6 +34,7 @@ const externalScripts = new Map();
 const isPublicScript = request => request.resourceType() === 'script'
     && ['cdn.tailwindcss.com', 'unpkg.com', 'cdn.jsdelivr.net'].includes(new URL(request.url()).hostname);
 let remote = null, uploaded = new Map(), createRequest;
+const dependencyRequests = [], proxyRequests = [];
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const audioBytes = Buffer.alloc(500124);
@@ -57,9 +60,19 @@ async function device(mobile = false) {
     });
     await page.route('**/*', async route => {
         const request = route.request(), url = new URL(request.url());
+        if (url.hostname === 'fixture.invalid') {
+            dependencyRequests.push(url.pathname);
+            return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript',
+                body: url.pathname === '/first.js' ? 'globalThis.__userscriptDependencies = ["first"]' : 'globalThis.__userscriptDependencies.push("second")' });
+        }
+        if (url.hostname === 'script-api.example.test') return route.abort('failed');
         if (url.origin === harness.url) {
             if (url.pathname === '/fixture-userscript') return route.fulfill({ json: { ok: true } });
-            if (url.pathname === '/fixture-userscript-failure') return route.abort('failed');
+            if (url.pathname === '/api/rp-userscript-proxy') {
+                proxyRequests.push(JSON.parse(decodeURIComponent(request.headers()['x-rph-proxy-request'])));
+                const meta = { status: 201, statusText: 'Created', headers: [['content-type', 'application/json']], url: 'https://example.test/final' };
+                return route.fulfill({ body: JSON.stringify({ via: 'proxy' }), headers: { 'x-rph-proxy-response': encodeURIComponent(JSON.stringify(meta)) } });
+            }
             if (url.pathname === '/api/rp-sync') {
                 const part = url.searchParams.get('action');
                 if (part === 'upload-part') {
@@ -258,9 +271,13 @@ try {
     await (await userChooser).setFiles({ name: 'fixture.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userScript) });
     await a.locator('[data-rph-ui-confirm] [data-rph-ui-confirm-accept]').click();
     await a.waitForFunction(() => JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1')).length === 2);
+    assert.deepEqual(dependencyRequests, ['/first.js', '/second.js']);
+    const importedSource = (await records(a)).scripts[(await records(a)).list.find(entry => entry.userscript).url];
     await a.reload({ waitUntil: 'domcontentloaded' });
     await moduleReady(a);
-    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.proxied);
+    assert.deepEqual(dependencyRequests, ['/first.js', '/second.js'], 'reload uses cached dependencies');
+    assert.deepEqual(proxyRequests.map(request => request.url), ['https://script-api.example.test/fixture-userscript-failure']);
     assert.deepEqual(await a.evaluate(() => ({ previous: __userscriptFixture.previous, appMounted: __userscriptFixture.appMounted })),
         { previous: null, appMounted: false });
     assert.equal((await records(a)).list.find(entry => entry.userscript).beforeMount, true);
@@ -271,20 +288,22 @@ try {
     await userRow.locator('[data-rph-workshop-replace]').click();
     await (await wrongTypeChooser).setFiles({ name: 'plugin.js', mimeType: 'text/javascript', buffer: Buffer.from(plugin) });
     await a.getByText('文件类型不同，请另行导入', { exact: true }).waitFor();
-    assert.equal((await records(a)).scripts[(await records(a)).list.find(entry => entry.userscript).url], userScript);
+    assert.equal((await records(a)).scripts[(await records(a)).list.find(entry => entry.userscript).url], importedSource);
     const userUpdateChooser = a.waitForEvent('filechooser');
     await userRow.locator('[data-rph-workshop-replace]').click();
     await (await userUpdateChooser).setFiles({ name: 'fixture-update.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userUpdate) });
     await a.getByText('插件已更新，刷新后生效', { exact: true }).waitFor();
+    assert.deepEqual(dependencyRequests, ['/first.js', '/second.js', '/first.js', '/second.js']);
     await a.reload({ waitUntil: 'domcontentloaded' });
     await moduleReady(a);
-    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.proxied);
     const userResult = await a.evaluate(() => ({ ...__userscriptFixture, leaked: typeof window.GM_getValue }));
     assert.notEqual(userResult.state, 'loading');
     delete userResult.state;
     delete userResult.appMounted;
     assert.deepEqual(userResult, { previous: { count: 7 }, listed: ['saved', 'temporary'], remaining: ['saved'],
-        name: '云同步脚本', version: '1.1', sameWindow: true, style: 'STYLE', response: { ok: true }, failed: true, leaked: 'undefined' });
+        name: '云同步脚本', version: '1.1', sameWindow: true, style: 'STYLE', dependencies: ['first', 'second'], response: { ok: true },
+        proxied: { response: { via: 'proxy' }, status: 201, finalUrl: 'https://example.test/final', headers: 'content-type: application/json' }, leaked: 'undefined' });
     const userEntry = (await records(a)).list.find(entry => entry.userscript);
     assert.equal(userEntry.runAt, 'document-end');
     assert.equal(userEntry.beforeMount, undefined);
@@ -297,7 +316,7 @@ try {
     const b = await device(true);
     await b.evaluate(() => { localStorage.setItem('rp_hub_sync_password_v1', 'device-b-password'); });
     await pull(b);
-    await b.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    await b.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.proxied);
     assert.deepEqual(await b.evaluate(() => __userscriptFixture.previous), { count: 7 });
     const restored = await records(b);
     assert.deepEqual(restored.scripts, (await records(a)).scripts);

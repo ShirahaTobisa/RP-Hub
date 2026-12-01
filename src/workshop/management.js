@@ -88,7 +88,7 @@
             if (!await confirmRisk()) return;
             const url = 'rphub-file:' + crypto.randomUUID() + '/' + encodeURIComponent(file.name);
             const code = await file.text();
-            await saveModuleSource(url, code);
+            await saveModuleSource(url, await prepareUserScriptSource(code));
             const entry = { id: '', name: file.name, url, enabled: true, addedAt: Date.now(), lastStatus: '' };
             updateUserScriptEntry(entry, code);
             if (!addInstallation(entry)) return;
@@ -97,7 +97,7 @@
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
-        body.append(addRow, element('p', 'rph-ui-muted', '也可以导入油猴脚本。脚本里访问别的网站的请求，可能会被浏览器拦住。'));
+        body.append(addRow, element('p', 'rph-ui-muted', '也可以导入油猴脚本。脚本访问别的网站被浏览器拦住时，会尝试通过站点转发，请先登录同步。'));
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);
@@ -178,7 +178,7 @@
             const replacement = moduleFileInput(async file => {
                 const code = await file.text();
                 if (!!userScriptMetadata(code) !== !!entry.userscript) throw new Error('文件类型不同，请另行导入');
-                await saveModuleSource(entry.url, code);
+                await saveModuleSource(entry.url, entry.userscript ? await prepareUserScriptSource(code) : code);
                 if (entry.userscript) {
                     updateUserScriptEntry(entry, code);
                     writeInstallations();
