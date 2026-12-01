@@ -89,6 +89,8 @@
             addedAt: Number.isFinite(value.addedAt) ? value.addedAt : 0,
             lastStatus: VALID_STATUSES.has(value.lastStatus) ? value.lastStatus : '',
             beforeMount: value.beforeMount === true,
+            userscript: value.userscript === true,
+            runAt: value.runAt === 'document-start' || value.runAt === 'document-end' ? value.runAt : 'document-idle',
             hooks: value.hooks === true
         };
     }
@@ -123,6 +125,7 @@
                 addedAt: entry.addedAt,
                 lastStatus: entry.lastStatus,
                 ...(entry.beforeMount ? { beforeMount: true } : {}),
+                ...(entry.userscript ? { userscript: true, runAt: entry.runAt } : {}),
                 ...(entry.hooks ? { hooks: true } : {})
             }))));
             return true;
@@ -726,13 +729,17 @@
         const fileInput = moduleFileInput(async file => {
             if (!await confirmRisk()) return;
             const url = 'rphub-file:' + crypto.randomUUID() + '/' + encodeURIComponent(file.name);
-            await saveModuleSource(url, await file.text());
-            if (!addInstallation({ id: '', name: file.name, url, enabled: true, addedAt: Date.now(), lastStatus: '' })) return;
+            const code = await file.text();
+            await saveModuleSource(url, code);
+            const entry = { id: '', name: file.name, url, enabled: true, addedAt: Date.now(), lastStatus: '' };
+            updateUserScriptEntry(entry, code);
+            if (!addInstallation(entry)) return;
             refreshManagementPanel();
             showToast('插件已安装，刷新后生效', { kind: 'info' });
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
+        body.append(addRow, element('p', 'rph-ui-muted', '油猴脚本的跨域请求受浏览器限制。'));
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);
@@ -811,7 +818,18 @@
             const replace = makeButton('更新文件');
             replace.dataset.rphWorkshopReplace = entry.url;
             const replacement = moduleFileInput(async file => {
-                await saveModuleSource(entry.url, await file.text());
+                const code = await file.text();
+                if (!!userScriptMetadata(code) !== !!entry.userscript) throw new Error('文件类型不同，请另行导入');
+                const oldCode = await loadModuleSource(entry);
+                const oldEntry = { ...entry };
+                await saveModuleSource(entry.url, code);
+                updateUserScriptEntry(entry, code);
+                if (!writeInstallations()) {
+                    Object.assign(entry, oldEntry);
+                    try { await saveModuleSource(entry.url, oldCode); }
+                    catch (error) { throw new Error(`插件列表保存失败，原文件恢复失败：${error.message}`); }
+                    throw new Error('插件列表保存失败，已恢复原文件');
+                }
                 showToast('插件已更新，刷新后生效', { kind: 'info' });
             });
             replace.onclick = () => replacement.click();
@@ -823,7 +841,7 @@
         market.dataset.rphWorkshopMarket = '';
         market.appendChild(element('h3', '', '工坊'));
         renderWorkshopMarket(market);
-        body.append(addRow, toolbar, list, market);
+        body.append(toolbar, list, market);
     }
 
     function openManagementPanel() {
@@ -1325,6 +1343,115 @@
         return globalThis.RPHubImageModule;
     }
 
+    // 油猴脚本兼容功能参考 MyRP v1.24.5（作者 chenyifeiai）。
+    function userScriptMetadata(code) {
+        const header = String(code).match(/(?:^|\n)\s*\/\/\s*==UserScript==\s*\r?\n([\s\S]*?)^\s*\/\/\s*==\/UserScript==\s*$/m);
+        if (!header) return null;
+        const metadata = {};
+        for (const line of header[1].split(/\r?\n/)) {
+            const match = line.match(/^\s*\/\/\s*@([\w-]+)\s+(.+?)\s*$/);
+            if (match && !(match[1] in metadata)) metadata[match[1]] = match[2];
+        }
+        return metadata;
+    }
+
+    function updateUserScriptEntry(entry, code) {
+        const metadata = userScriptMetadata(code);
+        if (!metadata) {
+            if (entry.userscript) { entry.id = ''; entry.beforeMount = false; }
+            entry.userscript = false;
+            delete entry.runAt;
+            return;
+        }
+        if (!entry.userscript) entry.id = 'us-' + crypto.randomUUID().replace(/-/g, '').slice(0, 29);
+        entry.userscript = true;
+        entry.name = metadata.name || entry.name || '油猴脚本';
+        entry.version = metadata.version || '1.0';
+        entry.runAt = ['document-start', 'document-end'].includes(metadata['run-at']) ? metadata['run-at'] : 'document-idle';
+        entry.beforeMount = entry.runAt === 'document-start';
+        entry.hooks = false;
+    }
+
+    function domReady() {
+        return document.readyState === 'loading'
+            ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+            : Promise.resolve();
+    }
+
+    function userScriptRequest(details) {
+        const controller = new AbortController();
+        let finished = false;
+        let timer;
+        const finish = (type, result) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            try { details['on' + type]?.(result); }
+            finally { details.onloadend?.(result); }
+        };
+        const abort = (type) => {
+            if (finished) return;
+            controller.abort();
+            finish(type, { readyState: 4, status: 0 });
+        };
+        if (Number(details.timeout) > 0) timer = setTimeout(() => abort('timeout'), Number(details.timeout));
+        const method = String(details.method || 'GET').toUpperCase();
+        Promise.resolve().then(() => fetch(details.url, {
+            method, headers: details.headers, signal: controller.signal,
+            body: method === 'GET' || method === 'HEAD' ? undefined : details.data,
+            credentials: details.anonymous ? 'omit' : 'same-origin'
+        })).then(async response => {
+            const bytes = await response.arrayBuffer();
+            const responseText = new TextDecoder().decode(bytes);
+            let value = responseText;
+            if (details.responseType === 'arraybuffer') value = bytes;
+            else if (details.responseType === 'blob') value = new Blob([bytes], { type: response.headers.get('content-type') || '' });
+            else if (details.responseType === 'json') {
+                try { value = JSON.parse(responseText); } catch (_) { value = null; }
+            }
+            return { readyState: 4, status: response.status, statusText: response.statusText,
+                responseHeaders: Array.from(response.headers, ([key, val]) => `${key}: ${val}`).join('\r\n'),
+                finalUrl: response.url, responseText, response: value };
+        }).then(result => finish('load', result), error => finish('error', { readyState: 4, status: 0, error: String(error) }));
+        return { abort: () => abort('abort') };
+    }
+
+    function userScriptManifest(entry, code) {
+        const metadata = userScriptMetadata(code) || {};
+        return {
+            id: entry.id, name: entry.name, version: entry.version, requiresApi: 1,
+            beforeMount: entry.runAt === 'document-start' ? () => {} : null,
+            init(ctx) {
+                const prefix = 'gm:';
+                const fullPrefix = `rph_mod_${entry.id}::${prefix}`;
+                const get = (key, fallback) => {
+                    const value = ctx.storage.get(prefix + String(key));
+                    if (value === null) return fallback;
+                    try { return JSON.parse(value); } catch (_) { return fallback; }
+                };
+                const set = (key, value) => ctx.storage.set(prefix + String(key), JSON.stringify(value));
+                const remove = key => ctx.storage.remove(prefix + String(key));
+                const list = () => {
+                    const keys = [];
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const key = localStorage.key(i);
+                        if (key?.startsWith(fullPrefix)) keys.push(key.slice(fullPrefix.length));
+                    }
+                    return keys;
+                };
+                const addStyle = css => {
+                    ctx.ui.addStyle(css);
+                    const styles = document.querySelectorAll(`style[data-rph-workshop-style="${entry.id}"]`);
+                    return styles[styles.length - 1];
+                };
+                const info = { scriptHandler: 'RP-Hub', version: LOADER_VERSION,
+                    script: { name: entry.name, version: entry.version, ...metadata } };
+                const run = new Function('GM_getValue', 'GM_setValue', 'GM_deleteValue', 'GM_listValues',
+                    'GM_addStyle', 'GM_xmlhttpRequest', 'GM_info', 'unsafeWindow', code);
+                run(get, set, remove, list, addStyle, userScriptRequest, info, window);
+            }
+        };
+    }
     function setRuntimeStatus(runtime, status) {
         runtime.entry.lastStatus = status;
         if (status.endsWith('error') || status === 'api-mismatch') window.RPHubDiagnostics?.record('plugin-error', { plugin: runtime.entry.id });
@@ -1398,7 +1525,9 @@
         runtime.entry.hooks = checked.hooks;
         writeInstallations();
         refreshManagementPanel();
-        runtime.initializing = appSettled.then(() => initializeRuntime(runtime));
+        const ready = runtime.entry.userscript && runtime.entry.runAt === 'document-start' ? Promise.resolve()
+            : runtime.entry.userscript && runtime.entry.runAt === 'document-end' ? domReady() : appSettled;
+        runtime.initializing = ready.then(() => initializeRuntime(runtime));
         return true;
     }
 
@@ -1431,11 +1560,15 @@
                 if (!runtime.registrationAttempted) setRuntimeStatus(runtime, 'load-error');
             }, REGISTER_TIMEOUT_MS);
         };
-        runtime.loading = (entry.beforeMount ? Promise.resolve() : appSettled).then(async () => {
+        runtime.loading = (entry.userscript || entry.beforeMount ? Promise.resolve() : appSettled).then(async () => {
             const code = await loadModuleSource(entry);
-            script.textContent = code;
+            if (entry.userscript) {
+                script.rphUserScriptManifest = userScriptManifest(entry, code);
+                script.textContent = 'RPHubSDK.register(document.currentScript.rphUserScriptManifest);';
+            } else script.textContent = code;
             document.head.appendChild(script);
             awaitRegistration();
+            if (entry.userscript && entry.runAt === 'document-start') await runtime.initializing;
         }).catch(error => {
             setRuntimeStatus(runtime, 'load-error');
             log('module source load failed', entry.url, error);

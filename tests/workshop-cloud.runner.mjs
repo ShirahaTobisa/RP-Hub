@@ -8,6 +8,22 @@ import { startHarness, initializeFixture, chromium, chrome, root, defaultUpstrea
 const evidence = path.join(root, 'evidence/workshop-cloud-20260917');
 await fs.mkdir(evidence, { recursive: true });
 const plugin = await fs.readFile(path.join(root, 'DB/modules/liuguanyi-20.5.9.js'), 'utf8');
+const userScript = `// ==UserScript==
+// @name 云同步脚本
+// @version 1.0
+// @run-at document-start
+// ==/UserScript==
+const previous = GM_getValue('saved', null);
+if (previous === null) GM_setValue('saved', { count: 7 });
+GM_setValue('temporary', true);
+const listed = GM_listValues().sort();
+GM_deleteValue('temporary');
+const style = GM_addStyle('.userscript-fixture { color: red; }');
+unsafeWindow.__userscriptFixture = { previous, listed, remaining: GM_listValues(), name: GM_info.script.name,
+  version: GM_info.script.version, sameWindow: unsafeWindow === window, style: style.tagName, state: document.readyState,
+  appMounted: !!document.querySelector('#app')?.__vue_app__ };
+GM_xmlhttpRequest({ url: '/fixture-userscript', responseType: 'json', onload: r => { unsafeWindow.__userscriptFixture.response = r.response; } });
+GM_xmlhttpRequest({ url: '/fixture-userscript-failure', onerror: () => { unsafeWindow.__userscriptFixture.failed = true; } });`;
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 const report = { passed: [], pageErrors: [], blocked: [], snapshots: [] };
@@ -42,6 +58,8 @@ async function device(mobile = false) {
     await page.route('**/*', async route => {
         const request = route.request(), url = new URL(request.url());
         if (url.origin === harness.url) {
+            if (url.pathname === '/fixture-userscript') return route.fulfill({ json: { ok: true } });
+            if (url.pathname === '/fixture-userscript-failure') return route.abort('failed');
             if (url.pathname === '/api/rp-sync') {
                 const part = url.searchParams.get('action');
                 if (part === 'upload-part') {
@@ -234,6 +252,59 @@ try {
     await a.locator('[data-rph-workshop-module-id="liuguanyi"]').filter({ hasText: '便签' }).click();
     await a.getByRole('textbox', { name: '便签内容' }).fill('Cloud note\n中文 and punctuation <>&');
     await a.locator('[data-rph-workshop-panel-close]').click();
+    await openManager(a);
+    const userChooser = a.waitForEvent('filechooser');
+    await a.locator('[data-rph-workshop-import]').click();
+    await (await userChooser).setFiles({ name: 'fixture.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userScript) });
+    await a.locator('[data-rph-ui-confirm] [data-rph-ui-confirm-accept]').click();
+    await a.waitForFunction(() => JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1')).length === 2);
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await moduleReady(a);
+    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    assert.deepEqual(await a.evaluate(() => ({ previous: __userscriptFixture.previous, appMounted: __userscriptFixture.appMounted })),
+        { previous: null, appMounted: false });
+    assert.equal((await records(a)).list.find(entry => entry.userscript).beforeMount, true);
+    await openManager(a);
+    const userRow = a.locator('[data-rph-workshop-module-row]').filter({ hasText: '云同步脚本' });
+    const userUpdate = userScript.replace('@version 1.0', '@version 1.1').replace('@run-at document-start', '@run-at document-end');
+    const wrongTypeChooser = a.waitForEvent('filechooser');
+    await userRow.locator('[data-rph-workshop-replace]').click();
+    await (await wrongTypeChooser).setFiles({ name: 'plugin.js', mimeType: 'text/javascript', buffer: Buffer.from(plugin) });
+    await a.getByText('文件类型不同，请另行导入', { exact: true }).waitFor();
+    assert.equal((await records(a)).scripts[(await records(a)).list.find(entry => entry.userscript).url], userScript);
+    await a.evaluate(() => {
+        globalThis.fixtureSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (key === 'rp_hub_workshop_modules_v1') throw new Error('fixture list write failure');
+            return globalThis.fixtureSetItem.call(this, key, value);
+        };
+    });
+    const failedUpdateChooser = a.waitForEvent('filechooser');
+    await userRow.locator('[data-rph-workshop-replace]').click();
+    await (await failedUpdateChooser).setFiles({ name: 'fixture-update.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userUpdate) });
+    await a.getByText('插件列表保存失败，已恢复原文件', { exact: true }).waitFor();
+    await a.evaluate(() => { Storage.prototype.setItem = globalThis.fixtureSetItem; });
+    const afterFailedUpdate = await records(a);
+    const originalUserEntry = afterFailedUpdate.list.find(entry => entry.userscript);
+    assert.equal(originalUserEntry.version, '1.0');
+    assert.equal(afterFailedUpdate.scripts[originalUserEntry.url], userScript);
+    const userUpdateChooser = a.waitForEvent('filechooser');
+    await userRow.locator('[data-rph-workshop-replace]').click();
+    await (await userUpdateChooser).setFiles({ name: 'fixture-update.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userUpdate) });
+    await a.getByText('插件已更新，刷新后生效', { exact: true }).waitFor();
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await moduleReady(a);
+    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    const userResult = await a.evaluate(() => ({ ...__userscriptFixture, leaked: typeof window.GM_getValue }));
+    assert.notEqual(userResult.state, 'loading');
+    delete userResult.state;
+    delete userResult.appMounted;
+    assert.deepEqual(userResult, { previous: { count: 7 }, listed: ['saved', 'temporary'], remaining: ['saved'],
+        name: '云同步脚本', version: '1.1', sameWindow: true, style: 'STYLE', response: { ok: true }, failed: true, leaked: 'undefined' });
+    const userEntry = (await records(a)).list.find(entry => entry.userscript);
+    assert.equal(userEntry.runAt, 'document-end');
+    assert.equal(userEntry.beforeMount, undefined);
+    passed('userscript import, file update, GM APIs and browser requests');
     await push(a);
     passed('real push flow includes module source and private data');
     const uploadedText = Buffer.concat([...uploaded].sort((x,y)=>x[0]-y[0]).map(([,b])=>zlib.gunzipSync(b))).toString('utf8');
@@ -242,6 +313,8 @@ try {
     const b = await device(true);
     await b.evaluate(() => { localStorage.setItem('rp_hub_sync_password_v1', 'device-b-password'); });
     await pull(b);
+    await b.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.failed);
+    assert.deepEqual(await b.evaluate(() => __userscriptFixture.previous), { count: 7 });
     const restored = await records(b);
     assert.deepEqual(restored.scripts, (await records(a)).scripts);
     assert.deepEqual(restored.data, (await records(a)).data);
@@ -280,7 +353,7 @@ try {
     await b.locator('#sakura-moments-mask [data-act="close"]').click();
     passed('text collection renders complete text without image requests');
     await openManager(b);
-    const layout = await b.locator('[data-rph-workshop-module-row]').evaluate(row => {
+    const layout = await b.locator('[data-rph-workshop-module-row]').first().evaluate(row => {
         const bounds = row.getBoundingClientRect();
         return { width: row.clientWidth, scrollWidth: row.scrollWidth,
             overflow: [...row.querySelectorAll('button, label')].filter(node => {
@@ -290,7 +363,7 @@ try {
     });
     assert(layout.scrollWidth <= layout.width + 1 && !layout.overflow.length, JSON.stringify(layout));
     await b.screenshot({ path: path.join(evidence, 'mobile-manager.png') });
-    await b.locator('label:has([data-rph-workshop-enabled]) .settings-toggle').click();
+    await b.locator('[data-rph-workshop-disable-all]').click();
     await b.locator('[data-rph-workshop-panel-close]').click();
     await push(b);
     await a.evaluate(async () => { await api.performPullSync(); });
@@ -298,6 +371,7 @@ try {
     await a.waitForFunction(() => !!RPHubSDK);
     assert.equal(await a.evaluate(() => JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1'))[0].enabled), false);
     assert.equal(await a.evaluate(() => !!globalThis.__rphLiuguanyiInitialized), false);
+    assert.equal(await a.evaluate(() => !!globalThis.__userscriptFixture), false);
     passed('disabled state restores without executing module');
 
     // Legacy snapshots have no workshop coverage flag. They must preserve data
@@ -317,6 +391,14 @@ try {
     const afterOld = await records(a);
     assert.deepEqual(afterOld, oldState);
     passed('old stream and legacy JSON snapshots preserve module files and private data');
+    await openManager(a);
+    await a.locator('[data-rph-workshop-module-row]').filter({ hasText: '云同步脚本' }).locator('[data-rph-workshop-uninstall]').click();
+    await a.getByText('插件已卸载，刷新后生效', { exact: true }).waitFor();
+    const uninstalled = await records(a);
+    assert(!uninstalled.list.some(entry => entry.userscript));
+    assert(!Object.hasOwn(uninstalled.scripts, userEntry.url));
+    assert.equal(await a.evaluate(id => Object.keys(localStorage).some(key => key.startsWith(`rph_mod_${id}::`)), userEntry.id), false);
+    passed('userscript uninstall removes source and values');
     await a.evaluate(async () => {
         const restorer = new api.StreamSnapshotRestorer(0);
         for (const line of [{type:'snapshot',format:'rp-sync-jsonl-v1',schemaVersion:4,workshopVersion:1}, {type:'localStorageEnd'}, {type:'snapshotEnd',recordCount:0}]) await restorer.consume(JSON.stringify(line));

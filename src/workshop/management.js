@@ -87,13 +87,17 @@
         const fileInput = moduleFileInput(async file => {
             if (!await confirmRisk()) return;
             const url = 'rphub-file:' + crypto.randomUUID() + '/' + encodeURIComponent(file.name);
-            await saveModuleSource(url, await file.text());
-            if (!addInstallation({ id: '', name: file.name, url, enabled: true, addedAt: Date.now(), lastStatus: '' })) return;
+            const code = await file.text();
+            await saveModuleSource(url, code);
+            const entry = { id: '', name: file.name, url, enabled: true, addedAt: Date.now(), lastStatus: '' };
+            updateUserScriptEntry(entry, code);
+            if (!addInstallation(entry)) return;
             refreshManagementPanel();
             showToast('插件已安装，刷新后生效', { kind: 'info' });
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
+        body.append(addRow, element('p', 'rph-ui-muted', '油猴脚本的跨域请求受浏览器限制。'));
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);
@@ -172,7 +176,18 @@
             const replace = makeButton('更新文件');
             replace.dataset.rphWorkshopReplace = entry.url;
             const replacement = moduleFileInput(async file => {
-                await saveModuleSource(entry.url, await file.text());
+                const code = await file.text();
+                if (!!userScriptMetadata(code) !== !!entry.userscript) throw new Error('文件类型不同，请另行导入');
+                const oldCode = await loadModuleSource(entry);
+                const oldEntry = { ...entry };
+                await saveModuleSource(entry.url, code);
+                updateUserScriptEntry(entry, code);
+                if (!writeInstallations()) {
+                    Object.assign(entry, oldEntry);
+                    try { await saveModuleSource(entry.url, oldCode); }
+                    catch (error) { throw new Error(`插件列表保存失败，原文件恢复失败：${error.message}`); }
+                    throw new Error('插件列表保存失败，已恢复原文件');
+                }
                 showToast('插件已更新，刷新后生效', { kind: 'info' });
             });
             replace.onclick = () => replacement.click();
@@ -184,7 +199,7 @@
         market.dataset.rphWorkshopMarket = '';
         market.appendChild(element('h3', '', '工坊'));
         renderWorkshopMarket(market);
-        body.append(addRow, toolbar, list, market);
+        body.append(toolbar, list, market);
     }
 
     function openManagementPanel() {

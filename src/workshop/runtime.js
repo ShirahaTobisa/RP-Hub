@@ -71,7 +71,9 @@
         runtime.entry.hooks = checked.hooks;
         writeInstallations();
         refreshManagementPanel();
-        runtime.initializing = appSettled.then(() => initializeRuntime(runtime));
+        const ready = runtime.entry.userscript && runtime.entry.runAt === 'document-start' ? Promise.resolve()
+            : runtime.entry.userscript && runtime.entry.runAt === 'document-end' ? domReady() : appSettled;
+        runtime.initializing = ready.then(() => initializeRuntime(runtime));
         return true;
     }
 
@@ -104,11 +106,15 @@
                 if (!runtime.registrationAttempted) setRuntimeStatus(runtime, 'load-error');
             }, REGISTER_TIMEOUT_MS);
         };
-        runtime.loading = (entry.beforeMount ? Promise.resolve() : appSettled).then(async () => {
+        runtime.loading = (entry.userscript || entry.beforeMount ? Promise.resolve() : appSettled).then(async () => {
             const code = await loadModuleSource(entry);
-            script.textContent = code;
+            if (entry.userscript) {
+                script.rphUserScriptManifest = userScriptManifest(entry, code);
+                script.textContent = 'RPHubSDK.register(document.currentScript.rphUserScriptManifest);';
+            } else script.textContent = code;
             document.head.appendChild(script);
             awaitRegistration();
+            if (entry.userscript && entry.runAt === 'document-start') await runtime.initializing;
         }).catch(error => {
             setRuntimeStatus(runtime, 'load-error');
             log('module source load failed', entry.url, error);

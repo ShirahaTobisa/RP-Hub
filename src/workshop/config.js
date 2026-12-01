@@ -89,6 +89,8 @@
             addedAt: Number.isFinite(value.addedAt) ? value.addedAt : 0,
             lastStatus: VALID_STATUSES.has(value.lastStatus) ? value.lastStatus : '',
             beforeMount: value.beforeMount === true,
+            userscript: value.userscript === true,
+            runAt: value.runAt === 'document-start' || value.runAt === 'document-end' ? value.runAt : 'document-idle',
             hooks: value.hooks === true
         };
     }
@@ -123,6 +125,7 @@
                 addedAt: entry.addedAt,
                 lastStatus: entry.lastStatus,
                 ...(entry.beforeMount ? { beforeMount: true } : {}),
+                ...(entry.userscript ? { userscript: true, runAt: entry.runAt } : {}),
                 ...(entry.hooks ? { hooks: true } : {})
             }))));
             return true;

@@ -27,6 +27,7 @@
     "src/workshop/management.js",
     "src/workshop/app.js",
     "src/workshop/context.js",
+    "src/workshop/userscripts.js",
     "src/workshop/runtime.js"
   ],
   "_worker.js": [
