@@ -45,11 +45,11 @@ npm run test:browser
 
 ## H3 视频（改编自上游）
 
-工坊插件 `h3-video` 和外壳的 `/__h3` 接口改编自 [houssetkrier-collab/rp](https://github.com/houssetkrier-collab/rp)（CC BY-NC 4.0），当前对应上游提交 `8969028e`。
+工坊插件 `h3-video` 和外壳的 `/__h3` 接口改编自 [houssetkrier-collab/rp](https://github.com/houssetkrier-collab/rp)（CC BY-NC 4.0）。页面（插件）当前对应上游提交 `cfd741c`，服务端对应 `8969028e`。
 
 - `src/DB/modules/h3-video/` 和 `src/server/videos/` 里，`head.js`、`tail.js` 是我们写的；`upstream.js` 由脚本从上游文件生成，不要直接改。
 - 对上游的改动（接到加载器、插件存储、我们的图片框、任务号按字符串处理、界面文字）都写在 `scripts/h3-video/patches.mjs`。发给模型的内容要和上游一字不差：脚本里列了那些函数和句子，补丁碰到了会停下来。
-- 上游更新后：克隆或更新上游仓库，运行 `node scripts/h3-video/port.mjs <上游目录>`，再 `npm run build:modules`。哪条补丁对不上脚本会停下来说明，照上游的新写法改那一条；然后把这里和两个 `head.js` 里记的上游提交改成新的。
+- 上游更新后：克隆或更新上游仓库，运行 `node scripts/h3-video/port.mjs <上游目录>`，再 `npm run build:modules`。哪条补丁对不上脚本会停下来说明，照上游的新写法改那一条；然后把这里和两个 `head.js` 里记的上游提交改成新的。命令末尾加 `page` 或 `server` 可以只跟一边：插件走工坊更新，服务端要发新的测试版才生效。上游 `83eeb4d` 起服务端自己改了任务号、防重复扣次数、保存失败重试这些处理，跟服务端时 `serverPatches` 里大部分补丁可以删掉，`tests/h3-video.test.mjs` 也要跟着改。
 - 测试：`tests/h3-video.test.mjs`（外壳接口，假的视频服务和内存存储桶）、`tests/h3-video.runner.mjs`（真页面，请求交给真的外壳代码）。
 - 假服务对得上不等于真服务对得上（2026-11-29 就遇到过：视频服务把任务号从整数换成了字母数字串，上游代码下单后不认）。跟上游更新后用 `scripts/h3-video/real-order.mjs` 连真的视频服务走一遍：`--check` 核对卡密和档位、`--upload` 试传参考图都不扣次数，不带参数会下一张 15 秒的单（扣一次）。卡密从环境变量读，别写进文件。
 

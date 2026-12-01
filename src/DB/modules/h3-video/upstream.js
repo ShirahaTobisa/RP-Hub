@@ -85,7 +85,7 @@
             if (!item || item.enabled === false) continue;
             const content = clean(item.content), comment = clean(item.comment);
             if (!content) continue;
-            const entry = ((comment ? comment + '：' : '') + content).slice(0, 400);
+            const entry = (comment ? comment + '：' : '') + content;
             if (item.constant === true) constant.push(entry);
             else {
                 const keys = item.keys ?? item.key ?? item.keywords;
@@ -95,7 +95,7 @@
                 else if (keywords.some(key => context.includes(key))) matched.push(entry);
             }
         }
-        return constant.concat(matched, remaining).join('\n').slice(0, 2000);
+        return constant.concat(matched, remaining).join('\n');
     }
     function readPresetList(useFallbackName = true) {
         const list = get('presets');
@@ -112,7 +112,7 @@
     }
     function readEnabledPresets() {
         return readPresetList(false)?.filter(item => item.enabled)
-            .map(({ name, content }) => name ? '[' + name + '] ' + content : content).join('\n\n').slice(0, 6000) ?? null;
+            .map(({ name, content }) => name ? '[' + name + '] ' + content : content).join('\n\n') ?? null;
     }
     function readHistory(anchorIndex = null, limit = 30, beforeIndex = null) {
         const history = get('chatHistory');
@@ -516,6 +516,7 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 7px;
     }
+    .ai-grid > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .ai-grid label { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
     .ai-grid select { min-height: 34px; padding: 4px 8px; font-size: 12.5px; border-radius: 8px; }
     .check-row {
@@ -571,6 +572,10 @@
     #parts-list { display: grid; gap: 6px; }
     .part-card { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
     .part-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .recipe-list { display: grid; gap: 6px; max-height: 240px; overflow: auto; }
+    .recipe-card { display: grid; gap: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .recipe-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .recipe-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
     .refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
     .refs:empty { display: none; }
     .ref {
@@ -742,6 +747,7 @@
             <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">视频 <span class="tab-badge" id="tab-badge" hidden></span></button>
           </div>
           <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+          <p class="notice error" id="storage-warning" role="alert" hidden></p>
 
           <section id="compose" role="tabpanel" aria-labelledby="compose-tab" style="display:grid;gap:12px;">
             <div class="card" id="conn-box">
@@ -809,6 +815,9 @@
                   <button class="btn sm soft" id="refine-autofix" type="button" hidden>自动修复</button>
                   <button class="btn sm" id="refine-trim" type="button">缩短</button>
                   <button class="btn sm" id="refine-dialogue" type="button">润色台词</button>
+                  <button class="btn sm" id="refine-liveness" type="button">人物更生动</button>
+                  <button class="btn sm" id="refine-camera" type="button">加强运镜</button>
+                  <button class="btn sm" id="refine-audio" type="button">加强声音</button>
                   <input id="refine-input" type="text" aria-label="修改要求" placeholder="修改要求，如：第 3 个镜头改成近景特写">
                   <button class="btn sm" id="refine-apply" type="button">修改</button>
                 </div>
@@ -851,6 +860,22 @@
                       <option value="anime">日系动漫</option>
                       <option value="short_drama">短剧</option>
                       <option value="intimate">特写</option>
+                      <option value="3d_stylized">3D 动画</option>
+                      <option value="vfx_surreal">奇幻超现实</option>
+                    </select>
+                  </label>
+                  <label>提示词格式
+                    <select id="opt-protocol">
+                      <option value="six">六段详细版（默认）</option>
+                      <option value="base">三段精简版</option>
+                      <option value="cn">中文版</option>
+                    </select>
+                  </label>
+                  <label>亲密戏
+                    <select id="opt-intimacy">
+                      <option value="auto">跟随原文</option>
+                      <option value="artistic">含蓄（更容易过审）</option>
+                      <option value="explicit">直白</option>
                     </select>
                   </label>
                   <label>总时长
@@ -904,6 +929,7 @@
                     <textarea id="bible-text" rows="3" aria-label="角色形象" placeholder="用英文写外貌、身材、常穿的衣服和声音特点，每次生成都会带上"></textarea>
                     <div class="row">
                       <button class="btn sm" id="bible-extract" type="button">从角色卡生成</button>
+                      <button class="btn sm soft" id="bible-extract-vision" type="button">从参考图生成</button>
                       <button class="btn sm" id="bible-clear" type="button">清空</button>
                     </div>
                     <div class="row">
@@ -917,6 +943,12 @@
                       <label class="check-row"><input id="profile-auto-load" type="checkbox"><span>自动加入这套造型的图</span></label>
                       <button class="btn sm soft" id="profile-load-refs" type="button">加入参考图</button>
                     </div>
+                  </div>
+                </details>
+                <details class="fold" id="recipe-box">
+                  <summary>模板（8 套）</summary>
+                  <div class="fold-body">
+                    <div class="recipe-list" id="recipe-list"></div>
                   </div>
                 </details>
                 <div class="field" id="beat-sheet-box" hidden>
@@ -1062,6 +1094,7 @@
               <button class="btn sm" id="lib-batch-cancel" type="button">取消</button>
             </div>
             <p class="hint" id="lib-stats" hidden></p>
+            <div id="pending-submissions" hidden style="display:grid;gap:8px;"></div>
             <p class="hint" id="empty">暂无视频</p>
             <div id="jobs"></div>
             <button class="btn full" id="load-more" type="button" hidden>加载更多</button>
@@ -1083,11 +1116,100 @@
     "",
     "输出铁律：",
     "1. 绝对忠实本轮刚刚写出的正文：只提炼本轮最具画面感的 1 个连续瞬间（约 15 秒容量），严禁续写后续剧情，严禁新增正文未出现的人物、地点或事件。",
-    "2. 忠实保留原站剧情尺度（含成人向与亲密 NSFW 场景）：按正文真实发生的情境、体态互动、眼神呼吸、贴近距离、衣物与光影质感如实转化为电影级具象画面，禁止自我审查、回避、说教或擅自改淡原本氛围。",
-    "3. 原话即台词：若该瞬间有对白，直接摘录本轮正文原话（可按 15 秒语速自然精简，禁止改变人设口吻或自编新台词）；若正文无对白，禁止硬加说话，只写呼吸声、衣料与动作音效及环境底噪。",
-    "4. 画面具象可拍：用纯中文连续段落写清主体外貌与服装（有主角外观或插图时用 @图片1 指代核心人物）、光源方向与质感、每镜单一明确运镜（如缓慢推近、轻微跟随、固定近景）、视线与微表情变化及声音层次。",
+    "2. 忠实保留原站剧情尺度（含成人向与亲密 NSFW 场景）：用正面可拍的电影机位与物理调度（优先 3/4 侧拍或斜角中近景，写清双方肩颈手部触点、身体轮廓分离、单周期连贯节律、肌肤潮红微汗、衣料褶皱与低照度暖光）如实呈现，禁止自我审查、回避、说教或擅自改淡原本氛围。",
+    "3. 原话即台词与闭嘴纪律：若该瞬间有对白，直接摘录本轮正文原话（单句控制在 18 字内、按 15 秒语速自然精简，禁止改变人设口吻或自编新台词，说话结束注明嘴唇闭合放松）；若为心声/旁白须注明画面角色嘴唇保持闭合；若正文无对白，只写贴近呼吸声、衣料接触拟音与环境底噪。",
+    "4. 画面具象可拍：用纯中文连续段落写清主体外貌与服装（有主角外观或插图时用 @图片1 指代核心人物）、光源方向与色温、每镜单一明确运镜（如缓慢推近、缓移横摇、环绕跟拍、固定近景）、视线与微表情变化，以及声音与空间混响层次（亲密/纯对白场景优先无配乐纯现场声）。",
     "5. 标签内禁止出现 Markdown 标题、加粗、列表、代码块、换行或任何解释性文字。"
   ].join("\n");
+
+  const H3_PROMPT_RECIPES = [
+    {
+      id: "official-ref2va-starter",
+      title: "官方范例（六段）",
+      tag: "可直接填入",
+      desc: "官方的六段式写法，带时间码、口型和声音分层，可以直接填进去看效果。",
+      protocol: "six", intimacy: "auto", style: "cinematic", pov: "third", dialogue: "keep",
+      focus: "沿雨夜老走廊缓慢推进，角色转身递出湿透的信封并在停顿后开口。",
+      readyPrompt: [
+        "subject_definitions:",
+        "<Subject 1>: An adult East Asian woman in her mid-twenties with straight shoulder-length jet-black hair tucked behind one ear, fair skin with fine natural pores, expressive dark brown eyes, slender realistic 7.5-head adult proportions, wearing an unbuttoned dark charcoal wool trench coat over an ivory ribbed knit turtleneck and holding a damp cream paper envelope in her right hand.",
+        "summary: PART 1 of 1 (0-15s) — In a realistic live-action 35mm cinematic video (9:16 portrait), a woman pauses under warm tungsten corridor lighting during a rainy evening, turns toward the doorway, offers a damp envelope, and speaks a quiet line before closing her lips and holding a steady gaze.",
+        "retention_analysis: Maintain <Subject 1>'s exact facial structure, dark hair part, damp wool coat texture, cream envelope position in the right hand, warm 3200K corridor sconce lighting, cool 5600K rain-streaked window fill on the left, and consistent camera axis throughout all three shots.",
+        "detailed_description: PART RULE: Capture a quiet rain-night handover and a single restrained spoken line across three unhurried shots.",
+        "Speaker mapping: (S1) = <Subject 1>",
+        "Opening frame: <Subject 1> stands in three-quarter profile inside a dim narrow corridor beside a rain-streaked glass window, warm wall-sconce light grazing her cheekbone.",
+        "[Shot 1] At 00:00.000: Medium close-up with a slow Push In at small amplitude along a 50mm shallow-focus lens. <Subject 1> shifts her weight forward onto her left foot, exhales softly as fine strands of black hair brush her collar, and lifts the damp cream envelope from waist level toward the right foreground while glancing toward the doorway.",
+        "[Shot 2] At 00:05.000, the shot cuts to a tight three-quarter close-up on <Subject 1>'s face and upper shoulders with a subtle handheld micro-sway. Warm 3200K sconce light catches the moisture along her wool lapel as her brow softens and her gaze locks steadily forward. With a low, breathy, measured female voice, (S1) <d>[Chinese]今晚风太大，这封信你先收好。</d> Immediately after finishing the line, <Subject 1> closes her mouth gently and relaxes her jaw while taking a quiet breath.",
+        "[Shot 3] At 00:10.500, the shot cuts to a calm over-the-shoulder medium-close Static Shot framing the damp cream envelope extending into soft foreground focus while <Subject 1>'s fingers remain poised on its edge, subtle chest rise showing slow breathing as rain beads slide down the windowpane behind her.",
+        "SET LOCK - Narrow vintage apartment corridor with dark timber trim, frosted glass door frame, rain-streaked side window, and muted plaster walls.",
+        "APPEARANCE & PROPORTION LOCK - Preserve <Subject 1>'s natural adult proportions, damp charcoal wool trench coat, ivory knit collar, and cream envelope placement.",
+        "STYLE TAIL: 35mm live-action cinema optics, shallow depth of field, warm 3200K key against cool 5600K rain-night rim light, fine organic film grain, 9:16 portrait.",
+        "overall_soundscape: Steady muffled rain pattering against exterior glass forms a quiet indoor ambient bed with soft hallway reverb, layered with near-field wool coat rustle, crisp damp paper crinkle, and soft controlled nasal breathing.",
+        "non_diegetic_music: N/A"
+      ].join("\n")
+    },
+    {
+      id: "official-base-t2va-starter",
+      title: "官方范例（三段）",
+      tag: "可直接填入",
+      desc: "官方的三段式精简写法（约 1500 字），适合没有参考图、只有一张首帧图，或想快点出结果的时候。",
+      protocol: "base", intimacy: "auto", style: "cinematic", pov: "auto", dialogue: "silent",
+      focus: "午夜霓虹雨巷里的长镜跟随，人物收伞抬头望向屋檐水帘。",
+      readyPrompt: [
+        "integrated_multimodal_description: [Shot 1] At 00:00.000, in a realistic live-action midnight rain-alley scene framed in 16:9 widescreen, a medium Tracking Shot at steady walking speed follows a lone adult figure in a dark waterproof parka moving from left to right along wet cobblestones. Cyan and amber neon signs reflect across shallow puddles while rain streaks slant diagonally through cool 5400K mist. [Shot 2] At 00:05.500, the shot cuts to a slow Push In medium close-up from a three-quarter front angle as the figure halts beneath a timber eave, lowers and folds a clear vinyl umbrella with a crisp wrist flick, droplets shaking off the canopy into the warm 3200K doorway glow while lips remain closed and breathing stays calm. [Shot 3] At 00:10.500, the shot cuts to a low-angle Tilt Up at small amplitude following the figure's upward gaze toward water dripping off dark roof tiles against glowing mist, coat fabric settling softly on the shoulders.",
+        "overall_soundscape: Continuous mid-frequency rainfall across stone pavement and timber eaves blends with close-field vinyl umbrella snaps, wet shoe grit, light coat rustle, and a quiet exhale beneath the covered doorway.",
+        "non_diegetic_music: Minimal low ambient cello drone with sparse warm piano notes entering softly at slow tempo, remaining restrained under the rain."
+      ].join("\n")
+    },
+    {
+      id: "intimate-asmr-lateral",
+      title: "亲密耳语",
+      tag: "亲密戏 · 无配乐",
+      desc: "侧面中近景，两个人的轮廓分得清；声音以呼吸和衣料摩擦为主，不加配乐。",
+      protocol: "six", intimacy: "explicit", style: "intimate", pov: "third", dialogue: "keep",
+      focus: "采用 3/4 侧拍中近景保持双方肩颈手部清晰轮廓分离与单周期缓节奏互动，突出暖侧光下的肌肤潮红微汗、低语呼吸与衣料摩擦，保持无配乐纯现场声。"
+    },
+    {
+      id: "sensual-high-pass",
+      title: "暖光氛围",
+      tag: "含蓄 · 容易过审",
+      desc: "用逆光剪影、指尖和眼神表现气氛，适合用会审核内容的 AI 接口时。",
+      protocol: "six", intimacy: "artistic", style: "intimate", pov: "third", dialogue: "keep",
+      focus: "暖色低照度侧逆光勾勒锁骨、指尖与丝绸衣料垂坠，慢推近捕捉双方眼神停顿、呼吸起伏与欲言又止的克制贴近。"
+    },
+    {
+      id: "first-person-pov-whisper",
+      title: "第一人称",
+      tag: "第一人称 · 旁白",
+      desc: "镜头就是你的眼睛，对方贴近看着镜头；你说话或旁白时，画面里的人不张嘴。",
+      protocol: "six", intimacy: "auto", style: "intimate", pov: "pov", dialogue: "keep",
+      focus: "第一人称 POV 贴近焦段，对方从画面中央微倾靠近并直视镜头眼神交流，画外音/内心独白严格保持在场角色嘴唇闭合。"
+    },
+    {
+      id: "rain-dialogue-srs",
+      title: "雨夜对话",
+      tag: "对白多",
+      desc: "对白多的戏：两人来回切镜头，台词短、说完就闭嘴，雨声分屋里屋外。",
+      protocol: "six", intimacy: "auto", style: "short_drama", pov: "third", dialogue: "keep",
+      focus: "稳定视线轴线的正反打中近景对白，每句台词短促自然且说完即刻闭嘴停顿，明确门内外雨声混响衰减。"
+    },
+    {
+      id: "action-physics-chain",
+      title: "打戏",
+      tag: "动作",
+      desc: "把动作拆成起势、蓄力、出招、格挡、收势，衣摆和武器带惯性，有破空和碰撞声。",
+      protocol: "six", intimacy: "auto", style: "cinematic", pov: "third", dialogue: "silent",
+      focus: "按起势、蓄力、出招轨迹、格挡碰撞、重心后移与收势完整拆解动作，手持微晃跟踪镜头并强化衣料武器惯性与碰撞拟音。"
+    },
+    {
+      id: "stylized-3d-arc",
+      title: "3D 奇幻一镜到底",
+      tag: "3D 动画 · 三段式",
+      desc: "3D 动画风格，镜头绕着人物一直拍，光和粒子照在脸和衣服上。",
+      protocol: "base", intimacy: "auto", style: "3d_stylized", pov: "auto", dialogue: "silent",
+      focus: "连续 Arc Shot 环绕推进，暖冷双色体积光与悬浮粒子实时照亮发丝、衣料与眼眸反光，保持连贯重心与物理重力。"
+    }
+  ];
 
   const REF_ROLES = ["人物外观", "构图插图", "场景环境", "服装道具"];
   const PROFILE_SLOTS = { front: "正面全身", side: "侧面全身", back: "背面全身", face: "面部特写", prop: "服装道具" };
@@ -1095,6 +1217,7 @@
   const STORAGE_KEYS = {
     history: "rph-h3-jobs-v2",
     legacyHistory: "rph-h3-jobs-v1",
+    pendingSubmissions: "rph-h3-pending-submissions-v1",
     presetsCache: "rph-h3-presets-cache-v2",
     prefs: "rph-h3-compile-prefs-v2",
     customAi: "rph-h3-custom-ai-v1",
@@ -1121,6 +1244,8 @@
   const $ = (selector) => ui.querySelector(selector);
   const dialog = $("dialog");
   const notice = $("#notice");
+  const storageWarningEl = $("#storage-warning");
+  const pendingSubmissionsEl = $("#pending-submissions");
   const connPill = $("#conn-pill");
   const tabBadge = $("#tab-badge");
   const unlockForm = $("#unlock");
@@ -1152,9 +1277,12 @@
   const optPov = $("#opt-pov");
   const optDialogue = $("#opt-dialogue");
   const optStyle = $("#opt-style");
+  const optProtocol = $("#opt-protocol");
+  const optIntimacy = $("#opt-intimacy");
   const optTotalDuration = $("#opt-total-duration");
   const optVision = $("#opt-vision");
   const bibleText = $("#bible-text");
+  const recipeList = $("#recipe-list");
   const profileVariant = $("#profile-variant");
   const profileVariantName = $("#profile-variant-name");
   const profileSlots = $("#profile-slots");
@@ -1211,17 +1339,30 @@
   const h3TagRe = /h3video###([\s\S]+?)###/g;
   const active = (job) => job.status === "pending" || job.status === "running";
   const mediaPath = (id) => "/__h3/media/" + id;
+  // 任务号早先是整数，现在是一串字母数字：统一当字符串。它比不出先后，新旧看下单时间。
+  const validJobId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  const normalizeJobId = (id) => Number.isSafeInteger(id) && id > 0 ? String(id) : (validJobId(id) ? id : "");
+  const normalizeTimeText = (value) => String(value || "").replace("T", " ");
+  const newestFirst = (a, b) => normalizeTimeText(b.createdAt).localeCompare(normalizeTimeText(a.createdAt)) ||
+    String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
   const isSiteLocked = () => Boolean(document?.querySelector?.(".rp-sync-lock:not(.is-leaving)"));
+  const PENDING_SUBMISSION_TTL_MS = 72 * 60 * 60 * 1000;
+  const MAX_PENDING_SUBMISSIONS = 20;
+  const NORMAL_FINISH_REASONS = new Set(["stop", "end_turn", "eos", "complete"]);
+  const TRUNCATED_FINISH_REASONS = new Set(["length", "max_tokens"]);
 
   const localJobs = new Map();
   const libraryJobs = new Map();
   const saveChecks = new Map();
   const rendered = new Map();
   const jobActions = new Set();
-  const pendingUpscales = new Map();
+  const pendingSubmissions = new Map();
+  const pendingActions = new Set();
   const libraryDeletes = new Set();
   const libraryCharacters = new Set();
   const batchIds = new Set();
+  const storageWarnings = { history: "", pending: "" };
+  let reconcileRequest = null;
 
   let status = null;
   let statusRequest = null;
@@ -1272,6 +1413,7 @@
   let chatAttempt = 0;
   let draftCharKey = null;
   let visualProfile = null;
+  let composerSession = 0;
   let scriptDuration = 0;
   let scriptParts = [];
   let scriptId = "";
@@ -1281,6 +1423,7 @@
   let submitting = false;
   let draftKey = null;
   let pollTimer = null;
+  let pollDueAt = Infinity;
   let pollController = null;
   let lastLibraryRead = 0;
   let lastTrigger = null;
@@ -1347,6 +1490,45 @@
     notice.classList.toggle("error", isError);
   }
 
+  function renderStorageWarning() {
+    const messages = [storageWarnings.pending, storageWarnings.history].filter(Boolean);
+    storageWarningEl.textContent = messages.join(" ");
+    storageWarningEl.hidden = !messages.length;
+  }
+
+  function setStorageWarning(slot, message) {
+    storageWarnings[slot] = message || "";
+    if (message) console.error("[H3 storage:" + slot + "]", message);
+    renderStorageWarning();
+  }
+
+  const currentAccountScope = () => String(status?.accountScope || "");
+
+  function isJobAccountMismatch(job) {
+    return Boolean(!job?.persisted && job?.accountScope && status &&
+      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== job.accountScope) : true));
+  }
+
+  function isPendingAccountMismatch(entry) {
+    return Boolean(entry?.accountScope && status &&
+      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== entry.accountScope) : true));
+  }
+
+  function isDefinitiveNonChargeError(error) {
+    if (!error || typeof error !== "object") return false;
+    if (["h3_auth_failed", "card_not_configured", "invalid_h3_config", "invalid_job", "invalid_json", "invalid_idempotency_key"].includes(error.code)) {
+      return true;
+    }
+    return Number.isInteger(error.status) && error.status >= 400 && error.status < 500 &&
+      error.status !== 408 && error.status !== 409 && error.status !== 429;
+  }
+
+  function invalidateUploadedRefs() {
+    for (const list of [references, refVideos, refAudios]) {
+      for (const item of list) delete item.uploaded;
+    }
+  }
+
   function readSitePassword() {
     try {
       const key = (typeof RPCore !== "undefined" && RPCore?.KEYS?.password) || "rp_hub_sync_password_v1";
@@ -1362,11 +1544,15 @@
       const error = new Error(data.error?.message || "请求失败（HTTP " + response.status + "）");
       error.status = response.status;
       error.code = data.error?.code || "";
+      if (data.error && typeof data.error === "object") {
+        if (typeof data.error.r2Deleted === "boolean") error.r2Deleted = data.error.r2Deleted;
+        if (typeof data.error.upstreamDeleted === "boolean") error.upstreamDeleted = data.error.upstreamDeleted;
+        if (data.error.partial === true) error.partial = true;
+      }
       if (error.status === 401 && path !== "/auth" && status) {
         status.authRequired = true;
         status.authenticated = false;
-        clearTimeout(pollTimer);
-        pollController?.abort();
+        stopPolling();
         showAccess();
       }
       throw error;
@@ -1550,18 +1736,29 @@
       const res = await post("/config", { baseUrl, ...(cardCode ? { cardCode } : {}) });
       cardInput.value = "";
       editingConn = false;
+      const prevScope = currentAccountScope();
       status = {
         ...status,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
         defaultBaseUrl: res.defaultBaseUrl,
-        serverCardConfigured: Boolean(res.serverCardConfigured)
+        serverCardConfigured: Boolean(res.serverCardConfigured),
+        accountScope: res.accountScope ?? ""
       };
+      if (prevScope !== currentAccountScope()) {
+        stopPolling();
+        invalidateUploadedRefs();
+        resetDraftKey();
+      }
       if (res.presets) applyPresets(res.presets, true);
-      pendingUpscales.clear();
       renderConnBox();
       renderComposer();
+      renderLibrary();
+      if (status.authenticated && status.cardConfigured) {
+        void reconcilePendingSubmissions();
+        schedulePoll(0);
+      }
       showNotice("已保存");
     } catch (error) {
       showNotice(error.message, true);
@@ -1578,24 +1775,33 @@
       const res = await request("/config", { method: "DELETE" });
       cardInput.value = "";
       editingConn = false;
+      stopPolling();
       status = {
         ...status,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
         defaultBaseUrl: res.defaultBaseUrl,
-        serverCardConfigured: Boolean(res.serverCardConfigured)
+        serverCardConfigured: Boolean(res.serverCardConfigured),
+        accountScope: res.accountScope ?? ""
       };
       baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "";
       allPresets = [];
       presetChoices = [];
       presetInput.replaceChildren();
       try { store.removeItem(STORAGE_KEYS.presetsCache); } catch {}
-      pendingUpscales.clear();
+      invalidateUploadedRefs();
+      resetDraftKey();
       renderConnBox();
       renderComposer();
       renderLibrary();
-      if (status.cardConfigured) void prepareWorkspace();
+      if (status.cardConfigured) {
+        void prepareWorkspace();
+        if (status.authenticated) {
+          void reconcilePendingSubmissions();
+          schedulePoll(0);
+        }
+      }
       showNotice(status.cardConfigured ? "已清除，改用站点默认的接口。" : "已清除");
     } catch (error) {
       showNotice(error.message, true);
@@ -1659,6 +1865,7 @@
       }
       showAccess();
       if (status.authenticated) {
+        if (status.cardConfigured) void reconcilePendingSubmissions();
         schedulePoll(0);
         if (dialog.open) void prepareWorkspace();
       }
@@ -1802,30 +2009,376 @@
   });
 
   function loadHistory() {
+    let hadError = "";
     for (const key of [STORAGE_KEYS.history, STORAGE_KEYS.legacyHistory]) {
       try {
-        const history = JSON.parse(store.getItem(key) || "[]");
+        const raw = store.getItem(key);
+        if (!raw) continue;
+        const history = JSON.parse(raw);
         if (Array.isArray(history)) {
           for (const job of history) {
-            if (validJobId(job?.id) && !localJobs.has(job.id)) {
-              localJobs.set(job.id, job);
+            // 老记录里的任务号是数字。
+            const id = normalizeJobId(job?.id);
+            if (!id || localJobs.has(id)) continue;
+            const restored = { ...job, id };
+            // 页面重载后允许对非永久性归档失败自动重新补偿一次。
+            if (restored.status === "done" && restored.hasVideo && !restored.persisted && !restored.archivePermanentFail) {
+              restored.archiveAttempts = 0;
             }
+            localJobs.set(id, restored);
           }
         }
-      } catch {}
+      } catch (error) {
+        hadError = error?.message || "数据损坏或存储不可用";
+      }
     }
+    if (hadError) setStorageWarning("history", "读取视频记录失败（" + hadError + "），部分旧记录没有恢复。");
+  }
+
+  function compactJobRecord(job, minimal = false) {
+    if (minimal) {
+      return {
+        id: job.id,
+        status: job.status,
+        preset: job.preset || "",
+        characterName: job.characterName || "",
+        createdAt: job.createdAt || "",
+        hasVideo: Boolean(job.hasVideo),
+        hasPoster: Boolean(job.hasPoster),
+        persisted: Boolean(job.persisted),
+        ...(job.accountScope ? { accountScope: job.accountScope } : {}),
+        ...(job.baseUrl ? { baseUrl: job.baseUrl } : {}),
+        ...(job.archiveState ? { archiveState: job.archiveState } : {}),
+        ...(job.archiveError ? { archiveError: job.archiveError } : {}),
+        ...(job.archivePermanentFail ? { archivePermanentFail: true } : {}),
+        ...(job.error ? { error: String(job.error).slice(0, 300) } : {})
+      };
+    }
+    if (!job.persisted) return job;
+    const { input: _droppedInput, ...rest } = job;
+    return {
+      ...rest,
+      prompt: typeof rest.prompt === "string" ? rest.prompt.slice(0, 240) : ""
+    };
   }
 
   function writeHistory() {
     const items = Array.from(localJobs.values()).sort(newestFirst);
-    const kept = items.filter(active).concat(items.filter((job) => !active(job)).slice(0, 60));
-    for (const job of localJobs.values()) {
-      if (!kept.includes(job)) localJobs.delete(job.id);
-    }
+    const priority = (job) => active(job) || (job.status === "done" && job.hasVideo && !job.persisted);
+    const essential = items.filter(priority);
+    const secondary = items.filter((job) => !priority(job)).slice(0, 60);
+    const kept = essential.concat(secondary);
+    const trySave = (list) => {
+      store.setItem(STORAGE_KEYS.history, JSON.stringify(list));
+      try { store.removeItem(STORAGE_KEYS.legacyHistory); } catch {}
+    };
+    const pruneMemory = (savedList) => {
+      const savedIds = new Set(savedList.map((job) => job.id));
+      for (const job of localJobs.values()) {
+        if (!savedIds.has(job.id) && !priority(job)) localJobs.delete(job.id);
+      }
+    };
     try {
-      store.setItem(STORAGE_KEYS.history, JSON.stringify(kept));
-      store.removeItem(STORAGE_KEYS.legacyHistory);
-    } catch {}
+      trySave(kept);
+      pruneMemory(kept);
+      setStorageWarning("history", "");
+      return { ok: true, compacted: false };
+    } catch (firstError) {
+      let lastError = firstError;
+      // 空间不足时先清理可重建缓存并重试完整写入。
+      try {
+        store.removeItem(STORAGE_KEYS.presetsCache);
+        store.removeItem(STORAGE_KEYS.legacyHistory);
+      } catch {}
+      const candidates = [
+        { list: kept, compacted: false },
+        { list: kept.map((job) => compactJobRecord(job, false)), compacted: true },
+        { list: essential.concat(secondary.slice(0, 10).map((job) => compactJobRecord(job, false))), compacted: true },
+        { list: essential.map((job) => compactJobRecord(job, true)), compacted: true }
+      ];
+      for (const candidate of candidates) {
+        try {
+          trySave(candidate.list);
+          if (!candidate.compacted) {
+            pruneMemory(kept);
+            setStorageWarning("history", "");
+          } else {
+            setStorageWarning("history", "浏览器存储空间不足，已清掉一部分已保存视频的本机记录，正在生成和还没保存的不受影响。");
+          }
+          return { ok: true, compacted: candidate.compacted };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      // 严禁静默忽略：保留内存中的任务状态并持续向用户告警。
+      const detail = lastError?.message || "存储空间不足或已禁用";
+      setStorageWarning("history", "视频记录保存失败（" + detail + "）：现在还能看到进度，但刷新页面后还没保存的视频可能找不到，请清理浏览器存储空间，或先把视频保存好。");
+      return { ok: false, error: lastError };
+    }
+  }
+
+  function loadPendingSubmissions() {
+    let hadError = "";
+    let changed = false;
+    try {
+      const raw = store.getItem(STORAGE_KEYS.pendingSubmissions);
+      if (!raw) return;
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        const cutoff = Date.now() - PENDING_SUBMISSION_TTL_MS;
+        for (const entry of list) {
+          if (!entry || typeof entry.key !== "string" || !/^[\x21-\x7E]{1,255}$/.test(entry.key) || !entry.payload) {
+            changed = true;
+            continue;
+          }
+          const ts = Date.parse(entry.updatedAt || entry.createdAt || "");
+          if (Number.isFinite(ts) && ts < cutoff) {
+            changed = true;
+            continue;
+          }
+          const normalized = {
+            ...entry,
+            state: "ambiguous",
+            lastError: entry.lastError || (entry.state === "submitting"
+              ? "上次提交时页面刷新或中断了，结果还没确认；再提交不会重复扣次数"
+              : "上次提交的结果还没确认；再提交不会重复扣次数")
+          };
+          if (entry.state === "submitting") changed = true;
+          pendingSubmissions.set(normalized.key, normalized);
+        }
+      }
+    } catch (error) {
+      hadError = error?.message || "数据损坏或存储不可用";
+    }
+    if (hadError) setStorageWarning("pending", "读取待确认的提交记录失败（" + hadError + "）。");
+    else if (changed) writePendingSubmissions();
+  }
+
+  function writePendingSubmissions() {
+    const entries = Array.from(pendingSubmissions.values())
+      .sort((a, b) => normalizeTimeText(b.updatedAt || b.createdAt).localeCompare(normalizeTimeText(a.updatedAt || a.createdAt)))
+      .slice(0, MAX_PENDING_SUBMISSIONS);
+    const keptKeys = new Set(entries.map((item) => item.key));
+    for (const key of pendingSubmissions.keys()) {
+      if (!keptKeys.has(key)) pendingSubmissions.delete(key);
+    }
+    const save = () => {
+      if (!entries.length) store.removeItem(STORAGE_KEYS.pendingSubmissions);
+      else store.setItem(STORAGE_KEYS.pendingSubmissions, JSON.stringify(entries));
+    };
+    try {
+      save();
+      setStorageWarning("pending", "");
+      return { ok: true };
+    } catch (firstError) {
+      let lastError = firstError;
+      try { store.removeItem(STORAGE_KEYS.presetsCache); } catch {}
+      try {
+        save();
+        setStorageWarning("pending", "");
+        return { ok: true };
+      } catch (error) {
+        lastError = error;
+      }
+      const detail = lastError?.message || "存储空间不足或已禁用";
+      setStorageWarning("pending", "提交记录保存失败（" + detail + "）：刷新或关闭页面后再提交可能重复扣次数，请清理浏览器存储空间。");
+      return { ok: false, error: lastError };
+    }
+  }
+
+  function findPendingSubmission({ kind, fingerprint, sourceJobId, preset, accountScope }) {
+    for (const entry of pendingSubmissions.values()) {
+      if (entry.kind !== kind) continue;
+      if ((entry.accountScope || "") !== (accountScope || "")) continue;
+      if (kind === "upscale") {
+        if (entry.sourceJobId === sourceJobId && entry.preset === preset) return entry;
+      } else if (fingerprint && entry.fingerprint === fingerprint) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function buildComposerFingerprint(accountScope, preset, text, opts) {
+    // 优先使用上传前即稳定的来源标识，避免首次上传写入 item.uploaded 后导致重试指纹漂移。
+    const refId = (ref) => ref.key || persistableRefUrl(ref.url) ||
+      (ref.file ? (ref.file.name || ref.name || "file") + ":" + ref.file.size + ":" + (ref.file.lastModified || 0) : "") ||
+      ref.uploaded || (ref.name || "");
+    const mediaId = (item) =>
+      (item.file ? (item.file.name || item.name || "file") + ":" + item.file.size + ":" + (item.file.lastModified || 0) : "") ||
+      item.uploaded || (item.name || "");
+    return JSON.stringify({
+      accountScope: accountScope || "",
+      preset,
+      prompt: text,
+      seconds: opts.seconds ?? null,
+      interpolate: opts.interpolate ?? null,
+      width: opts.width ?? null,
+      height: opts.height ?? null,
+      steps: opts.steps ?? null,
+      refs: references.map(refId),
+      refVideos: refVideos.map(mediaId),
+      refAudios: refAudios.map(mediaId)
+    });
+  }
+
+  async function lookupPendingOnUpstream(entry) {
+    return request("/jobs?clientRequestId=" + encodeURIComponent(entry.key));
+  }
+
+  async function reconcilePendingSubmissions() {
+    if (!status?.authenticated || !status?.cardConfigured || reconcileRequest) return;
+    const candidates = Array.from(pendingSubmissions.values()).filter((entry) =>
+      !isPendingAccountMismatch(entry) && !pendingActions.has(entry.key) && entry.state !== "submitting");
+    if (!candidates.length) return;
+    reconcileRequest = (async () => {
+      let recovered = 0;
+      for (const entry of candidates) {
+        if (!pendingSubmissions.has(entry.key) || pendingActions.has(entry.key) || isPendingAccountMismatch(entry)) continue;
+        try {
+          const data = await lookupPendingOnUpstream(entry);
+          if (data.found && data.job) {
+            const job = updateJob(data, { ...entry.payload, ...entry.assetMeta }, entry.characterName, entry.series);
+            pendingSubmissions.delete(entry.key);
+            if (draftKey === entry.key) resetDraftKey();
+            recovered++;
+            if (job.status === "done" && job.hasVideo && !job.persisted && status?.r2Enabled) {
+              saveChecks.set(job.id, { count: 0, next: 0 });
+            }
+          } else if (data.deleted) {
+            pendingSubmissions.delete(entry.key);
+            if (draftKey === entry.key) resetDraftKey();
+          } else if (data.supported === false) {
+            break;
+          }
+        } catch {
+          // 查单失败时保留待确认记录，等待下次联网或用户用原幂等键重试。
+          break;
+        }
+      }
+      if (recovered > 0) {
+        writePendingSubmissions();
+        renderLibrary();
+        schedulePoll(0);
+        if (dialog.open) showNotice("已找回 " + recovered + " 个之前没确认的视频，没有重复扣次数。");
+      } else {
+        renderPendingSubmissions();
+      }
+    })().finally(() => { reconcileRequest = null; });
+    return reconcileRequest;
+  }
+
+  async function retryPendingSubmission(entry) {
+    if (!entry || pendingActions.has(entry.key)) return;
+    if (isPendingAccountMismatch(entry)) {
+      showNotice("这次提交用的是另一个接口或卡密，请换回去再恢复。", true);
+      return;
+    }
+    pendingActions.add(entry.key);
+    entry.state = "submitting";
+    entry.updatedAt = new Date().toISOString();
+    writePendingSubmissions();
+    renderPendingSubmissions();
+    showNotice("正在查询上次的提交…");
+    try {
+      // 先尝试只读查单，若上游已接单则无需再 POST。
+      let data = null;
+      try {
+        const looked = await lookupPendingOnUpstream(entry);
+        if (looked.found && looked.job) {
+          data = { ...looked, replayed: true };
+        } else if (looked.deleted) {
+          pendingSubmissions.delete(entry.key);
+          if (draftKey === entry.key) resetDraftKey();
+          writePendingSubmissions();
+          showNotice("这个视频之前已经删除，记录已清掉。");
+          return;
+        }
+      } catch {}
+      if (!data) {
+        data = await post("/jobs", {
+          ...entry.payload,
+          ...entry.assetMeta,
+          idempotencyKey: entry.key,
+          ...(entry.characterName ? { characterName: entry.characterName } : {})
+        });
+      }
+      const updated = updateJob(data, { ...entry.payload, ...entry.assetMeta }, entry.characterName, entry.series);
+      pendingSubmissions.delete(entry.key);
+      if (draftKey === entry.key) resetDraftKey();
+      writePendingSubmissions();
+      if (updated.status === "done" && status?.r2Enabled && !updated.persisted) {
+        void request("/jobs/" + updated.id, updated.accountScope ? { headers: { "X-H3-Account-Scope": updated.accountScope } } : {}).then((result) => {
+          if (!localJobs.has(updated.id) || jobActions.has(updated.id)) return;
+          updateJob(result, null, entry.characterName);
+          renderLibrary();
+        }).catch(() => {});
+      }
+      showNotice(data.replayed ? "已找回上次提交的视频，没有重复扣次数。" : "已提交，正在生成。");
+      schedulePoll(2500);
+    } catch (error) {
+      if (isDefinitiveNonChargeError(error)) {
+        pendingSubmissions.delete(entry.key);
+        if (draftKey === entry.key) resetDraftKey();
+      } else {
+        entry.state = "ambiguous";
+        entry.lastError = error.message;
+        entry.updatedAt = new Date().toISOString();
+      }
+      writePendingSubmissions();
+      showNotice(error.message, true);
+    } finally {
+      pendingActions.delete(entry.key);
+      renderLibrary();
+    }
+  }
+
+  function renderPendingSubmissions() {
+    const entries = Array.from(pendingSubmissions.values())
+      .sort((a, b) => normalizeTimeText(b.updatedAt || b.createdAt).localeCompare(normalizeTimeText(a.updatedAt || a.createdAt)));
+    pendingSubmissionsEl.hidden = !entries.length;
+    if (!entries.length) {
+      pendingSubmissionsEl.replaceChildren();
+      return;
+    }
+    pendingSubmissionsEl.replaceChildren(...entries.map((entry) => {
+      const card = element("article", "job pending-submission");
+      card.dataset.pendingKey = entry.key;
+      const heading = element("div", "job-heading");
+      const meta = element("div", "job-meta");
+      const title = entry.kind === "upscale" ? "高清放大（待确认）" :
+        (allPresets.find((item) => item.name === entry.preset)?.label || entry.preset || "视频") + "（待确认）";
+      meta.append(element("h3", "", title));
+      if (entry.characterName) meta.append(element("span", "char-tag", entry.characterName));
+      const mismatch = isPendingAccountMismatch(entry);
+      heading.append(meta, element("span", mismatch ? "state" : "state error", mismatch ? "其他卡密" : "待确认"));
+      card.append(heading);
+      if (entry.prompt) card.append(element("p", "job-prompt", entry.prompt));
+      const detailText = mismatch
+        ? "这次提交用的是另一个接口或卡密" + (entry.baseUrl ? "（" + shortHost(entry.baseUrl) + "）" : "") + "，请换回去再恢复，以免重复扣次数。"
+        : (entry.lastError || "提交结果还没确认，点「恢复」不会重复扣次数。");
+      card.append(element("p", mismatch ? "hint" : "error-text", detailText));
+      const actions = element("div", "row");
+      const busy = pendingActions.has(entry.key);
+      const retryBtn = element("button", "btn sm soft", busy ? "恢复中…" : "恢复");
+      retryBtn.type = "button";
+      retryBtn.dataset.pendingAction = "retry";
+      retryBtn.disabled = busy || mismatch || !status?.cardConfigured;
+      retryBtn.addEventListener("click", () => void retryPendingSubmission(entry));
+      const discardBtn = element("button", "btn sm danger", "放弃");
+      discardBtn.type = "button";
+      discardBtn.dataset.pendingAction = "discard";
+      discardBtn.disabled = busy;
+      discardBtn.addEventListener("click", () => {
+        pendingSubmissions.delete(entry.key);
+        if (draftKey === entry.key) resetDraftKey();
+        writePendingSubmissions();
+        renderLibrary();
+      });
+      actions.append(retryBtn, discardBtn);
+      card.append(actions);
+      return card;
+    }));
   }
 
   function dismissToast() {
@@ -1863,34 +2416,79 @@
 
   function updateJob(data, fallbackPayload, fallbackCharacter = "", series) {
     const job = data.job;
-    const previous = localJobs.get(job.id);
+    const id = normalizeJobId(job?.id);
+    if (!id) return null;
+    const previous = localJobs.get(id);
+    const persisted = data.persisted ?? previous?.persisted ?? false;
+    const hasVideo = Boolean(job.has_video);
+    const incomingArchiveError = typeof data.archiveError === "string" ? data.archiveError : "";
+    let archiveState = previous?.archiveState || "";
+    let archiveError = previous?.archiveError || "";
+    let archiveAttempts = previous?.archiveAttempts || 0;
+    let archivePermanentFail = Boolean(previous?.archivePermanentFail);
+    if (persisted) {
+      archiveState = "done";
+      archiveError = "";
+      archiveAttempts = 0;
+      archivePermanentFail = false;
+    } else if (job.status === "done" && hasVideo && status?.r2Enabled) {
+      if (incomingArchiveError) {
+        archiveState = "failed";
+        archiveError = incomingArchiveError;
+      } else if (!archiveState) {
+        archiveState = "pending";
+      }
+    } else if (job.status !== "done") {
+      archiveState = "";
+      archiveError = "";
+      archiveAttempts = 0;
+      archivePermanentFail = false;
+    }
+    const accountScope = data.accountScope || previous?.accountScope || (data.storage !== "r2" ? currentAccountScope() : "");
+    const baseUrl = data.baseUrl || previous?.baseUrl || (data.storage !== "r2" && accountScope ? (status?.baseUrl || "") : "");
     const updated = {
       ...previous,
-      id: job.id,
+      id,
       status: job.status,
       progress: job.progress || "",
       error: job.error || "",
       preset: job.preset || job.workflow_id || previous?.preset || fallbackPayload?.preset || "",
+      workflowId: job.workflow_id || previous?.workflowId || fallbackPayload?.workflow_id || "",
       prompt: job.prompt ?? previous?.prompt ?? fallbackPayload?.prompt ?? "",
       characterName: data.characterName || job.character_name || previous?.characterName || fallbackCharacter || "",
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
-      hasVideo: Boolean(job.has_video),
+      hasVideo,
       hasPoster: Boolean(job.has_poster),
       width: job.width ?? previous?.width,
       height: job.height ?? previous?.height,
       seconds: job.seconds ?? previous?.seconds,
-      persisted: data.persisted ?? previous?.persisted ?? false,
-      input: previous?.input || fallbackPayload,
+      samplerSteps: job.sampler_steps ?? previous?.samplerSteps ?? fallbackPayload?.sampler_steps ?? null,
+      interpolate: typeof job.interpolate === "boolean" ? job.interpolate
+        : (typeof previous?.interpolate === "boolean" ? previous.interpolate
+          : (typeof fallbackPayload?.interpolate === "boolean" ? fallbackPayload.interpolate : null)),
+      persisted,
+      ...(accountScope ? { accountScope } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(archiveState ? { archiveState } : {}),
+      ...(archiveError ? { archiveError } : {}),
+      ...(archiveAttempts ? { archiveAttempts } : {}),
+      ...(archivePermanentFail ? { archivePermanentFail: true } : {}),
+      input: previous?.input || fallbackPayload || data.input,
       series: series || previous?.series
     };
-    localJobs.set(job.id, updated);
-    if (updated.persisted || updated.status !== "done") saveChecks.delete(job.id);
-    else if (status?.r2Enabled && updated.hasVideo && !saveChecks.has(job.id)) {
-      saveChecks.set(job.id, { count: 0, next: Date.now() + 30_000 });
+    if (!archiveState) delete updated.archiveState;
+    if (!archiveError) delete updated.archiveError;
+    if (!archiveAttempts) delete updated.archiveAttempts;
+    if (!archivePermanentFail) delete updated.archivePermanentFail;
+    localJobs.set(id, updated);
+    if (updated.persisted || updated.status !== "done") saveChecks.delete(id);
+    else if (status?.r2Enabled && updated.hasVideo && !saveChecks.has(id)) {
+      saveChecks.set(id, { count: archiveAttempts, next: Date.now() + (incomingArchiveError ? 4000 : 30_000) });
     }
     writeHistory();
     if (previous && active(previous) && (updated.status === "done" || updated.status === "failed") &&
         (!dialog.open || selectedTab !== "library")) showJobToast(updated);
+    return updated;
   }
 
   function renderLibraryFilters() {
@@ -1959,14 +2557,27 @@
       const incoming = (data.items || []).filter((item) => validJobId(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
       if (preserveDeepPages) {
         const incomingIds = new Set(incoming.map((item) => item.h3JobId));
-        const oldestPage1 = incoming.length ? incoming.map((item) => item.persistedAt || "").sort()[0] : null;
+        // 片库按存进 R2 的时间（archivedAt）从新到旧排，第一页管到哪也按它算。
+        let oldestPage1 = null;
+        let oldestPage1Id = "";
+        for (const item of incoming) {
+          if (!Number.isFinite(item.archivedAt)) continue;
+          if (oldestPage1 === null || item.archivedAt < oldestPage1 || (item.archivedAt === oldestPage1 && item.h3JobId < oldestPage1Id)) {
+            oldestPage1 = item.archivedAt;
+            oldestPage1Id = item.h3JobId;
+          }
+        }
         if (!data.hasMore) {
           for (const id of [...libraryJobs.keys()]) {
             if (!incomingIds.has(id)) libraryJobs.delete(id);
           }
         } else if (oldestPage1 !== null) {
           for (const [id, kept] of [...libraryJobs]) {
-            if ((kept.persistedAt || "") >= oldestPage1 && !incomingIds.has(id)) libraryJobs.delete(id);
+            if (Number.isFinite(kept.archivedAt) &&
+                (kept.archivedAt > oldestPage1 || (kept.archivedAt === oldestPage1 && id > oldestPage1Id)) &&
+                !incomingIds.has(id)) {
+              libraryJobs.delete(id);
+            }
           }
         }
       } else if (!append) {
@@ -1977,8 +2588,13 @@
         libraryJobs.set(item.h3JobId, {
           id: item.h3JobId, status: "done", persisted: true, hasVideo: true,
           hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset,
+          workflowId: item.workflowId || "",
           width: item.width, height: item.height, seconds: item.seconds,
-          characterName: item.characterName || "", createdAt: item.createdAt, persistedAt: item.persistedAt
+          samplerSteps: item.samplerSteps ?? null,
+          interpolate: typeof item.interpolate === "boolean" ? item.interpolate : null,
+          ...(item.accountScope ? { accountScope: item.accountScope } : {}),
+          ...(item.input ? { input: item.input } : {}),
+          characterName: item.characterName || "", createdAt: item.createdAt, archivedAt: item.archivedAt
         });
         if (item.characterName) libraryCharacters.add(item.characterName);
       }
@@ -2011,35 +2627,104 @@
     return reqPromise;
   }
 
-  function schedulePoll(delay = 4000) {
+  function stopPolling() {
     clearTimeout(pollTimer);
+    pollTimer = null;
+    pollDueAt = Infinity;
+    pollController?.abort();
+  }
+
+  function schedulePoll(delay = 4000) {
     const visibleLibrary = dialog.open && selectedTab === "library" && status?.r2Enabled;
     if (document.hidden || !status?.authenticated || pollController ||
-        (!visibleLibrary && !Array.from(localJobs.values()).some(needsPoll))) return;
-    pollTimer = setTimeout(poll, delay);
+        (!visibleLibrary && !Array.from(localJobs.values()).some(needsPoll))) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+      pollDueAt = Infinity;
+      return;
+    }
+    const dueAt = Date.now() + delay;
+    if (pollTimer && dueAt >= pollDueAt) return;
+    clearTimeout(pollTimer);
+    pollDueAt = dueAt;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      pollDueAt = Infinity;
+      return poll();
+    }, delay);
   }
 
   function needsPoll(job) {
+    if (isJobAccountMismatch(job)) return false;
     return active(job) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&
-      !libraryJobs.has(job.id) && (saveChecks.get(job.id)?.count ?? 0) < 3);
+      !job.archivePermanentFail && !libraryJobs.has(job.id) &&
+      (saveChecks.get(job.id)?.count ?? job.archiveAttempts ?? 0) < 3);
   }
 
   async function poll() {
     if (document.hidden || !status?.authenticated || pollController) return;
     pollController = new AbortController();
+    const signal = pollController.signal;
     try {
       const pendingJobs = Array.from(localJobs.values()).filter((job) =>
-        needsPoll(job) && (saveChecks.get(job.id)?.next ?? 0) <= Date.now());
+        needsPoll(job) && (active(job) || (saveChecks.get(job.id)?.next ?? 0) <= Date.now()));
       await Promise.all(pendingJobs.map(async (job) => {
         if (jobActions.has(job.id)) return;
+        const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
         if (!active(job)) {
-          saveChecks.set(job.id, { count: (saveChecks.get(job.id)?.count ?? 0) + 1, next: Date.now() + 30_000 });
+          // 已完成但未归档到 R2 的任务：主动执行 /persist 补偿，避免 waitUntil 静默失败后丢失成片。
+          const count = (saveChecks.get(job.id)?.count ?? job.archiveAttempts ?? 0) + 1;
+          saveChecks.set(job.id, { count, next: Date.now() + Math.min(120_000, 30_000 * count) });
+          try {
+            const data = await request("/jobs/" + job.id + "/persist", {
+              method: "POST",
+              signal,
+              headers: { "Content-Type": "application/json", ...headers },
+              body: JSON.stringify({
+                ...(job.characterName ? { characterName: job.characterName } : {}),
+                ...(job.input ? { input: job.input } : {}),
+                ...(job.accountScope ? { accountScope: job.accountScope } : {})
+              })
+            });
+            if (localJobs.get(job.id) === job && !jobActions.has(job.id)) {
+              updateJob(data, null, job.characterName);
+              if (dialog.open && selectedTab === "library") void refreshLibrary(true);
+            }
+          } catch (error) {
+            if (error?.name === "AbortError" || localJobs.get(job.id) !== job || jobActions.has(job.id)) return;
+            if (error.status === 404) {
+              localJobs.set(job.id, {
+                ...job,
+                status: "expired",
+                hasVideo: false,
+                persisted: false,
+                archiveState: "failed",
+                archiveError: "视频服务那边的视频已过期，无法保存",
+                archivePermanentFail: true
+              });
+              saveChecks.delete(job.id);
+              writeHistory();
+            } else if (error.code === "h3_account_mismatch") {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message });
+              saveChecks.set(job.id, { count: 3, next: Infinity });
+              writeHistory();
+            } else if (error.status === 413 || error.code === "r2_disabled") {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message, archivePermanentFail: true });
+              saveChecks.delete(job.id);
+              writeHistory();
+            } else {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message, archiveAttempts: count });
+              writeHistory();
+            }
+          }
+          return;
         }
         try {
-          const data = await request("/jobs/" + job.id, { signal: pollController.signal });
+          const data = await request("/jobs/" + job.id, { signal, headers });
           if (localJobs.get(job.id) === job && !jobActions.has(job.id)) updateJob(data);
         } catch (error) {
-          if (error.status === 404 && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
+          if (error?.name === "AbortError") return;
+          if (error.status === 404 && !isJobAccountMismatch(job) && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
             localJobs.set(job.id, { ...job, status: "expired" });
             writeHistory();
           }
@@ -2055,11 +2740,26 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      clearTimeout(pollTimer);
-      pollController?.abort();
+      stopPolling();
     } else {
       schedulePoll(0);
     }
+  });
+
+  window.addEventListener("online", () => {
+    if (!status) {
+      void refreshStatus();
+      return;
+    }
+    if (!status.authenticated) return;
+    for (const job of localJobs.values()) {
+      if (job.status === "done" && job.hasVideo && !job.persisted && !job.archivePermanentFail && !isJobAccountMismatch(job)) {
+        job.archiveAttempts = 0;
+        saveChecks.set(job.id, { count: 0, next: 0 });
+      }
+    }
+    if (status.cardConfigured) void reconcilePendingSubmissions();
+    if (!document.hidden) schedulePoll(0);
   });
 
   function element(tag, className, value) {
@@ -2140,7 +2840,9 @@
       if (["strict", "expand", "improvise"].includes(p.fidelity)) optFidelity.value = p.fidelity;
       if (["auto", "pov", "third"].includes(p.pov)) optPov.value = p.pov;
       if (["keep", "silent"].includes(p.dialogue)) optDialogue.value = p.dialogue;
-      if (["cinematic", "anime", "short_drama", "intimate"].includes(p.style)) optStyle.value = p.style;
+      if (["cinematic", "anime", "short_drama", "intimate", "3d_stylized", "vfx_surreal"].includes(p.style)) optStyle.value = p.style;
+      if (["six", "base", "cn"].includes(p.protocol)) optProtocol.value = p.protocol;
+      if (["auto", "artistic", "explicit"].includes(p.intimacy)) optIntimacy.value = p.intimacy;
       if (["preset", "30", "60", "90", "120"].includes(p.totalDuration)) optTotalDuration.value = p.totalDuration;
       includeChar.checked = p.includeChar !== false;
       includeWorld.checked = p.includeWorld !== false;
@@ -2170,6 +2872,8 @@
         pov: optPov.value,
         dialogue: optDialogue.value,
         style: optStyle.value,
+        protocol: optProtocol.value,
+        intimacy: optIntimacy.value,
         totalDuration: optTotalDuration.value,
         includeChar: includeChar.checked,
         includeWorld: includeWorld.checked,
@@ -2204,7 +2908,7 @@
     compileModel.hidden = Boolean(customAiEnabled.checked);
   }
 
-  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle, optVision, includeChar, includeWorld]) {
+  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle, optProtocol, optIntimacy, optVision, includeChar, includeWorld]) {
     ctrl.addEventListener("change", savePrefs);
   }
   includePresets.addEventListener("change", () => { savePrefs(); renderRpPresets(); });
@@ -2310,8 +3014,9 @@
     compileButton.textContent = compilation ? "停止生成" : "AI 生成提示词";
     compileButton.disabled = !compilation && (submitting || tooManyAssets);
     compileModel.disabled = busy;
-    for (const c of [optFidelity, optPov, optDialogue, optStyle, optTotalDuration, optVision, focusNote,
-      bibleText, $("#bible-extract"), $("#bible-clear"), beatSheet, $("#gen-beats")]) c.disabled = busy;
+    for (const c of [optFidelity, optPov, optDialogue, optStyle, optProtocol, optIntimacy, optTotalDuration, optVision, focusNote,
+      bibleText, $("#bible-extract"), $("#bible-extract-vision"), $("#bible-clear"), beatSheet, $("#gen-beats"),
+      ...recipeList.querySelectorAll("button")]) c.disabled = busy;
     for (const c of [profileVariant, profileVariantName, profileAutoLoad, $("#profile-add-variant"), ...profileSlots.querySelectorAll("button")]) {
       c.disabled = busy || !visualProfile;
     }
@@ -2366,6 +3071,7 @@
       remove.disabled = busy;
       remove.setAttribute("aria-label", "移除" + num);
       remove.addEventListener("click", () => {
+        composerSession++;
         removeReferences(index, 1);
         prompt.value = prompt.value.replace(imgMentionRe, (mention, label) => {
           const number = Number(label);
@@ -2505,6 +3211,7 @@
         }
         const idx = references.findIndex((item) => item.url === ref.url);
         if (idx >= 0) {
+          composerSession++;
           removeReferences(idx, 1);
           renumberMentions("图片", idx, references.length);
           promptEdited();
@@ -2808,40 +3515,86 @@
   }
 
   function buildDirectorSystemPrompt(plan, instruction = "") {
+    const protocol = plan.protocol || optProtocol.value || "six";
     const povRule = {
       auto: "Choose the point of view that fits the source and scene.",
-      pov: "Use first-person POV through the user's eyes. Keep the POV speaker off camera.",
-      third: "Use a third-person camera with readable physical interaction and spatial relationships."
+      pov: "Use first-person POV through the user's eyes. Keep the POV speaker off camera; place any POV speech inside the shot timeline as an off-screen voiceover while visible characters' lips remain closed.",
+      third: "Use a third-person camera with readable physical interaction and clean spatial relationships."
     }[optPov.value];
     const dialogueRule = optDialogue.value === "silent"
       ? "Silent mode: keep lips closed and use Speaker mapping: N/A. Express emotion through breath, foley and ambience without speech."
-      : "Keep the original dialogue and voice where supplied. Trim naturally for time. Only setting extrapolation may add dialogue that the scene calls for.";
+      : "Keep the original dialogue and voice where supplied. Trim naturally for time (3-4 Chinese characters/second, max 18 Chinese characters per <d> block, plain natural punctuation only inside <d> without ellipses, dashes, tildes or quotation marks). Immediately after every spoken line, state that the speaker closes his/her mouth and relaxes into a quiet expression. Only setting extrapolation may add dialogue that the scene calls for.";
     const styleRule = {
       cinematic: "Use 35mm live-action optics with plausible focal lengths and depth of field, directional light in Kelvin, fine film grain, skin pores and weighted cloth.",
-      anime: "Use expressive Japanese anime cinematography, clean linework and luminous lighting.",
-      short_drama: "Use tight short-drama framing with clear eye lines and expressive facial detail.",
-      intimate: "Use shallow-focus intimate close-ups, muted warm light or low-key lighting, and tactile detail."
-    }[optStyle.value];
+      anime: "Use expressive Japanese anime cinematography, crisp cel linework, luminous rim lighting and fluid hair/cloth keyframe inertia.",
+      short_drama: "Use tight short-drama framing with clear eye lines, crisp shot-reverse-shot rhythm and expressive facial micro-detail.",
+      intimate: "Use shallow-focus intimate close-ups, warm tungsten/candlelight or soft low-key lighting, tactile skin/fabric detail and unhurried breathing cadence.",
+      "3d_stylized": "Use stylized 3D animation cinematography with subsurface skin scattering, sculpted hair strands, dramatic volumetric rim lighting and tactile PBR material contrast.",
+      vfx_surreal: "Use grounded high-craft VFX cinematography where glowing particles, smoke, water or energy physically cast motivated light onto real faces and fabric with coherent gravity."
+    }[optStyle.value] || "";
+    const intimacyRule = {
+      auto: "For intimate or NSFW scenes, faithfully preserve the source's exact intimacy level in concrete camera-observable visual prose without toning down or censoring: use clean 3/4 lateral or diagonal camera angles with clear silhouette and limb separation, distinct hand/shoulder/waist contact points, one unhurried coherent motion cycle per shot, tactile skin/flush/cloth creases, and close-mic breathing acoustics (default non_diegetic_music: N/A for intimate/ASMR focus).",
+      artistic: "High-pass artistic sensual framing: convey the source's full romantic and physical tension through warm directional chiaroscuro, silhouette and collarbone/hand framing, drifting silk/cotton fabric, held gaze, shallow depth of field and close-mic breathing acoustics so moderated models stay compliant while preserving rich sensuality.",
+      explicit: "Direct realistic NSFW physical blocking for H3-Base: faithfully render the source's full explicit intimacy in clinical, camera-observable visual English. Stage bodies in clean 3/4 lateral, over-the-shoulder or diagonal medium-close angles with crisp torso, shoulder, waist and hand separation and grounded weight transfer; hold one coherent rhythmic action cycle per 3.5-5.0s shot with gradual physical cues (skin sheen, warm flush, tousled hair, creased bedding/cloth); capture intimate close-mic breathing, exhales, fabric rustle and contact acoustics in overall_soundscape, defaulting non_diegetic_music: N/A."
+    }[optIntimacy.value] || "";
+    const hasRefs = Boolean(references.length || refVideos.length || refAudios.length);
+    const cameraVocab = "Use one explicit MiniMax H3 camera primitive per shot (Push In, Pull Out, Zoom In/Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Handheld micro-sway, POV, with optional small/large amplitude and slow/fast speed) and one coherent physical action arc (stance -> wind-up -> trajectory -> contact -> weight shift -> settled end state).";
+    const positiveRule = "Use positive, concrete visual prose; express quality strictly through optics, lighting Kelvin, framing and texture rather than vague buzzwords (omit terms like 8k, masterpiece, ultra-realistic or photorealistic). Keep uppercase NEVER, NO and ZERO out of shot prose.";
+
+    if (protocol === "cn") {
+      return [
+        "你是资深 MiniMax H3 影视分镜导演。只输出可直接提交 H3 的简体中文分镜纯文本，禁止 Markdown 标记、开场白或续写 RP 剧情。",
+        plan.is30s
+          ? "30 秒模式：按 0–15s 与 15–30s 推进连贯镜头（总字数 450–900 字，镜头时间轴如 [0-4s]、[4-9s]...）。"
+          : "15 秒模式：输出 3–4 个连贯镜头（总字数 260–520 字，时间轴如 [0-4s]、[4-9s]、[9-15s]）。",
+        hasRefs
+          ? "开头先用 1 句话精准锚定已提供的 @图片N / @视频N / @音频N 标签对应的外观、服装、场景或音色，严禁编造未提供的标签。"
+          : "无已上传参考素材，严禁输出任何 @图片 / @视频 / @音频 标签。",
+        "每镜写清：景别与单一明确运镜（推近/拉远/横摇/跟拍/环绕/固定）、人物动作起止与视线微表情、光源方向与材质质感、对白与口型（每句中文台词不超过 18 字、说毕立即闭嘴放松；旁白或 POV 须注明在场角色嘴唇保持闭合）。",
+        "末尾另起两行固定收尾：\n环境声场：（1–3 句具象底噪、近场衣料接触拟音与非语言呼吸混响，禁止放入对白）\n背景配乐：（具体器乐与节奏，亲密或纯对白场景填 无）",
+        styleRule, directorFidelityRule(), povRule, dialogueRule, intimacyRule, positiveRule,
+        instruction, directorExtra.value.trim()
+      ].filter(Boolean).join("\n");
+    }
+
+    if (protocol === "base") {
+      return [
+        "Official MiniMax H3 Base 3-Section Protocol (base-en.txt). Output only the raw English protocol text for the requested Part, with spoken Chinese tagged as <d>[Chinese]台词</d>. No Markdown fences, commentary or RPG continuation.",
+        plan.is30s
+          ? "30s Part: write SUB-PART 1 (0-15s), one standalone --------- separator line, then SUB-PART 2 (15-30s). Each half has all three headers and resets shot timecodes to 00:00.000-00:15.000. Target 2,800-4,600 characters total, hard cap 12,000."
+          : "15s single mode: write one compact three-section block from 00:00.000-00:15.000. Target 1,200-2,400 characters, hard cap 6,000.",
+        "Use these three exact headers in order for every 15s unit:",
+        references.length
+          ? "integrated_multimodal_description: Begin with 'For the target video, at 0.00 seconds, anchored to @图片1,' (binding any additional supplied @图片N / @视频N / @音频N naturally). Write 3-4 continuous shots ([Shot 1] starting at 00:00.000, then [Shot 2] At MM:SS.mmm, the shot cuts to... and so on), embedding subject visual anchors, lighting Kelvin, physical continuity, spoken dialogue with voice timbre and immediate post-speech mouth closure, and closed-lips off-screen/POV voiceovers inside the shot timeline."
+          : "integrated_multimodal_description: Write 3-4 continuous shots ([Shot 1] starting at 00:00.000, then [Shot 2] At MM:SS.mmm, the shot cuts to... and so on), embedding concrete subject visual anchors (no bare character names or asset tags), lighting Kelvin, physical continuity, spoken dialogue with voice timbre and immediate post-speech mouth closure, and closed-lips off-screen/POV voiceovers inside the shot timeline.",
+        "overall_soundscape: 1-3 concise sentences covering ambient bed, near-field cloth/prop/contact foley and non-verbal breath acoustics with indoor/outdoor reverb attenuation. Keep all <d> dialogue out of overall_soundscape.",
+        "non_diegetic_music: Concrete instrumentation, tempo and energy curve, or N/A for raw dialogue, intimate or ASMR scenes.",
+        "Angle brackets are reserved for <Subject 1>, <d>[Chinese]台词</d> and official <cutoff> tokens. Replace all bare character names and fictional terms in visuals; apply the Subject Bible when supplied.",
+        cameraVocab, positiveRule,
+        styleRule, directorFidelityRule(), povRule, dialogueRule, intimacyRule,
+        instruction, directorExtra.value.trim()
+      ].filter(Boolean).join("\n");
+    }
 
     return [
-      "Universal Cinematic Live-Action Director Protocol for MiniMax H3. Output only the raw English protocol text for the requested Part, with spoken Chinese tagged as <d>[Chinese]台词</d>. No Markdown fences, commentary or RPG continuation.",
+      "Universal Cinematic Director Protocol aligned with official MiniMax H3 (H3-Context-IR). Output only the raw English protocol text for the requested Part, with spoken Chinese tagged as <d>[Chinese]台词</d>. No Markdown fences, commentary or RPG continuation.",
       plan.is30s
         ? "30s Part: write SUB-PART 1 (0–15s), one standalone --------- separator line, then SUB-PART 2 (15–30s). Each has six complete sections and resets shot timecodes to 00:00.000–00:15.000. Target 7,800–10,800 characters total, hard cap 12,000."
         : "15s single mode: write one six-section block from 00:00.000–00:15.000. Target 3,800–5,500 characters, hard cap 6,000.",
       "Use these six exact headers in order for every 15s unit:",
       "subject_definitions: Define each numbered <Subject 1>, <Subject 2>, etc. in camera-observable visual English. Restate key face, age, hair, body, costume, prop and setting anchors in every unit. Replace all bare character names, usernames and fictional terms in visuals. Apply the Subject Bible when supplied.",
-      "summary: Use PART X of N (start-end total time) — SUB-PART 1 of 2 (0-15s, aspect and scene); use SUB-PART 2 of 2 (15-30s, aspect and scene) for the second half, or a single 0-15s range in 15s mode.",
-      "retention_analysis: Lock facial features, hair, relative scale, wardrobe, props, lighting color temperature and cross-segment continuity.",
-      "detailed_description: Begin with PART RULE: state what plays during this unit. Then use Speaker mapping: (S1) = ... with visible lip-moving speakers only, or Speaker mapping: N/A if silent. Write 3–4 clean shots headed [Shot 1] At 00:00.000: and so on, each 3.2–5.0s with one clear framing/camera move and one action line. End with SET LOCK - ..., APPEARANCE & PROPORTION LOCK - ..., and STYLE TAIL: ... including the requested aspect.",
-      "overall_soundscape: Timecode all shots and give each three layers: ambient bed, near-field cloth/prop foley, and breath/voice acoustics. Specify indoor/outdoor attenuation and changes in reverb. Put off-screen and POV sounds here without visible lip sync.",
-      "non_diegetic_music: Use N/A unless mood music fits.",
-      "Angle brackets are reserved for <Subject 1>, <Subject 2>, etc. and <d>[Chinese]台词</d>. Use positive, concrete English in shots and keep uppercase NEVER, NO and ZERO out of shot prose.",
+      "summary: Start with PART X of N (start-end total time) — SUB-PART 1 of 2 (0-15s, aspect and scene) (or SUB-PART 2 of 2 / single 0-15s) followed by an official task lead ('In a realistic live-action / stylized ... video, ...').",
+      "retention_analysis: Lock facial features, hair, relative scale, wardrobe, props, lighting color temperature and cross-segment continuity. Keep (S1)/(S2) speaker IDs out of retention_analysis.",
+      "detailed_description: Begin with PART RULE: state what plays during this unit. Then use Speaker mapping: (S1) = ... with visible lip-moving speakers only (or Speaker mapping: N/A if silent), followed by a crisp standalone Opening frame anchor. Write 3–4 clean shots headed [Shot 1] At 00:00.000: and subsequent [Shot 2] At MM:SS.mmm, the shot cuts to... (or [Shot 2] At MM:SS.mmm:), each 3.2–5.0s. Place off-screen/POV voiceovers inside the shot timeline as 'says in an off-screen voiceover: <d>[Chinese]...</d> while the on-screen character's lips remain completely closed'. End with SET LOCK - ..., APPEARANCE & PROPORTION LOCK - ..., and STYLE TAIL: ... including the requested aspect.",
+      "overall_soundscape: 1–4 concise sentences covering ambient bed, near-field cloth/prop/contact foley, and non-verbal breath/voice acoustics with indoor/outdoor spatial attenuation and reverb. Keep all <d> dialogue out of overall_soundscape.",
+      "non_diegetic_music: Specify concrete instrumentation, tempo and energy curve, or use N/A (prefer N/A for intimate, ASMR or raw dialogue scenes).",
+      "Angle brackets are reserved for <Subject 1>, <Subject 2>, etc., <d>[Chinese]台词</d>, and official <cutoff> tokens.",
+      cameraVocab, positiveRule,
       "Anchor relative physical scale against bodies or objects. Default to realistic 7.5-head adult proportions and describe facial youth or temperament separately. Lock LEFT/RIGHT positions and ownership of clothing, props and physical changes. Use clean lateral or 3/4 side angles for handoffs, embraces and occlusion.",
-      "Keep performance alive through breathing, blinks, weight shift and hair/fabric drift. Put the matching (S1) immediately before visible dialogue. Budget natural Chinese at 3–4 Chinese characters/second, finishing each line within its shot with the mouth visible and clear of hard head turns.",
+      "Keep performance alive through subtle breathing, blinks, weight shift and hair/fabric drift. Put the matching (S1) (or compound (S1,S2) for overlap) immediately before visible dialogue, finishing each line within its shot with the mouth visible and clear of hard head turns, then explicitly closing the lips.",
       "Advance weather, lighting, wetness, fatigue and other physical changes smoothly. Match the preceding unit's final frame to the opening frame, including camera direction, lighting, pose, clothes and prop positions. In longer films, carry visual setups through to their payoff without overriding the selected fidelity.",
-      styleRule, directorFidelityRule(), povRule, dialogueRule,
-      "For intimate NSFW scenes, preserve the source's level of intimacy and physical interaction through blocking, distance, gaze, breath, costume and lighting.",
-      references.length || refVideos.length || refAudios.length
+      styleRule, directorFidelityRule(), povRule, dialogueRule, intimacyRule,
+      hasRefs
         ? "Use only supplied @图片N, @视频N and @音频N tags in their assigned roles. If @图片1 is supplied, bind it as <Subject 1> (@图片1): ... in subject_definitions and refer naturally to other supplied @图片N where relevant. With audio/video only, keep subject headings purely visual."
         : "Use pure visual <Subject N> definitions without asset tags.",
       instruction, directorExtra.value.trim()
@@ -2943,7 +3696,7 @@
     const presetItems = includePresets.checked ? readRpPresetItems(context) : [];
     const presets = presetItems === null ? (context?.presets?.() ?? null)
       : presetItems.filter(isPresetSelected).map(({ name, content }) => "[" + name + "] " + content).join("\n\n");
-    if (presets?.trim()) lines.push("", "<RP-Hub 启用预设补充>", presets.slice(0, 6000));
+    if (presets?.trim()) lines.push("", "<RP-Hub 启用预设补充>", presets);
     const anchors = selected.length ? selected.map((turn) => turn.statusAnchors) : [storyContext?.statusAnchors];
     const status = [...new Set(anchors.filter(Boolean).flatMap((text) => text.split("\n")))].join("\n");
     if (status) lines.push("", "<当前场景与服装状态>", status);
@@ -3005,9 +3758,70 @@
     return { text: cleaned.trim(), stripped };
   }
 
+  const H3_STRUCTURE_MARKER =
+    /(?:^|\n)[^\S\n]*(?:(?:integrated_multimodal_description|detailed_description|subject_definitions|overall_soundscape|non_diegetic_music|环境声场|背景配乐)\s*[:：]|\[shot\s+1\]|\[0-\d)/i;
+  const ENGLISH_REFUSAL_RE = /(?:^|[.!?\n])[^\S\n]*(?:(?:i(?:'m| am)?\s+)?sorry[,!.\s]+(?:but\s+)?|as an ai(?:\s+language)?\s+model[,!.\s]+)?(?:i\s+(?:cannot|can't|am unable to|must decline to|won't|will not)\s+(?:assist|help|generate|create|write|provide|produce|fulfill|process|comply)|(?:this|your)\s+request\s+(?:involves|contains|violates)\s+(?:explicit|sexual|nsfw|adult|inappropriate|unsafe|policy)|i\s+cannot\s+fulfill\s+this\s+request)/i;
+  const CHINESE_REFUSAL_RE = /(?:^|[。！？\n])[^\S\n]*(?:(?:很?抱歉|对不起)[，,、\s]*(?:但(?:是)?[，,]?\s*)?)?(?:(?:(?:作为|身为)[^，,。！\n]{1,30}[，,]\s*)?(?:我(?:们)?\s*)?(?:无法|不能|不可以|没办法|必须拒绝)\s*(?:为(?:你|您)\s*)?(?:协助|帮助|生成|创作|撰写|提供|制作|满足|处理)|(?:出于|基于)(?:(?:安全|合规|伦理|政策|平台|内容)[与和及、\s]*){1,3}(?:考虑|原因|规范|要求|规定|政策)[，,、\s]*(?:我(?:们)?)?(?:无法|不能|不便|拒绝)|(?:涉及|包含)(?:敏感|违规|不当|成人|色情|低俗)内容[，,。！\s]*(?:我(?:们)?)?(?:无法|不能|不便|拒绝))/;
+
+  function detectPromptRefusal(text) {
+    if (!text || H3_STRUCTURE_MARKER.test(text)) return false;
+    const trimmed = text.trim();
+    const en = ENGLISH_REFUSAL_RE.exec(trimmed);
+    const zh = CHINESE_REFUSAL_RE.exec(trimmed);
+    if (trimmed.length > 500) return en?.index === 0 || zh?.index === 0;
+    return Boolean(en || zh);
+  }
+
   const directorHeaders = ["subject_definitions:", "summary:", "retention_analysis:", "detailed_description:",
     "overall_soundscape:", "non_diegetic_music:"];
-  const directorShotRe = /\[Shot\s+(\d+)\]\s*At\s*([0-9:.]+)\s*:\s*([\s\S]*?)(?=(?:\n\[Shot\s+\d+\]|\nSET LOCK|\nAPPEARANCE|\nSTYLE TAIL|\noverall_soundscape:|$))/gi;
+  const baseHeaders = ["integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:"];
+  const SHOT_REF_PREFIX_RE = /\b(?:from|in|of|to|after|before|see|match|matching|between|into|at)\s+$/i;
+  const SHOT_TERMINATOR_RE = /\n(?:SET LOCK|APPEARANCE|STYLE TAIL|overall_soundscape:|non_diegetic_music:)/i;
+  const DIALOGUE_DECORATIVE_PUNCT_RE = /[…—~「」『』“”‘’"']/;
+  const BUZZWORD_BLOAT_RE = /\b(?:masterpiece|8k|4k\s+uhd|ultra[-\s]?realistic|hyper[-\s]?realistic|photorealistic|award[-\s]?winning|stunning\s+cinematography|best\s+quality)\b/i;
+
+  function parseShotTimestampSec(raw) {
+    if (!raw) return null;
+    const parts = raw.split(":").map(Number);
+    if (parts.some((n) => !Number.isFinite(n))) return null;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return parts[0];
+  }
+
+  function parseDirectorShots(text) {
+    const scope = isH3BasePrompt(text)
+      ? (directorSection(text, "integrated_multimodal_description:", "overall_soundscape:") || text)
+      : (directorSection(text, "detailed_description:", "overall_soundscape:") || text);
+    const markers = [];
+    const tagRe = /\[Shot\s+(\d+)\](?:\s*At\s*([0-9:.]+)\s*[:,]?|\s*[:,]?)/gi;
+    let m;
+    while ((m = tagRe.exec(scope)) !== null) {
+      const before = scope.slice(Math.max(0, m.index - 24), m.index);
+      if (SHOT_REF_PREFIX_RE.test(before)) continue;
+      markers.push({
+        index: m.index,
+        end: m.index + m[0].length,
+        number: m[1],
+        time: m[2] || ""
+      });
+    }
+    return markers.map((marker, idx) => {
+      const nextStart = markers[idx + 1]?.index ?? scope.length;
+      let rawBody = scope.slice(marker.end, nextStart);
+      const term = rawBody.search(SHOT_TERMINATOR_RE);
+      if (term >= 0) rawBody = rawBody.slice(0, term);
+      const trimmedBody = rawBody.trim();
+      return {
+        raw: scope.slice(marker.index, marker.end + (term >= 0 ? term : nextStart - marker.end)).trim(),
+        number: marker.number,
+        time: marker.time,
+        summary: trimmedBody.replace(/\s+/g, " ").slice(0, 90),
+        dialogues: Array.from(trimmedBody.matchAll(/(?:(\(S\d+(?:\s*,\s*S\d+)*\))\s*:?\s*)?<d>(?:\[[^\]]+\]\s*)?([\s\S]*?)<\/d>/gi),
+          ([, speaker, line]) => ({ speaker, text: line.trim() }))
+      };
+    });
+  }
 
   function splitSubParts(text, keepEmpty = false) {
     const parts = text.split(/^\s*-{9}\s*$/m).map((part) => part.trim());
@@ -3018,15 +3832,15 @@
     return text.match(new RegExp("(?:^|\\n)" + start + "([\\s\\S]*?)(?=\\n" + end + "|$)"))?.[1].trim() || "";
   }
 
+  function isH3BasePrompt(text) {
+    return /^integrated_multimodal_description:/m.test(String(text || "").trim());
+  }
+
   function parseDirectorPrompt(text) {
     const subjects = Array.from(text.matchAll(/^<Subject\s+(\d+)>\s*(.*)$/gm),
       ([, number, description]) => ({ number, description }));
     const subParts = splitSubParts(text).map((part) => ({
-      shots: Array.from(part.matchAll(directorShotRe), ([, number, time, body]) => ({
-        number, time, summary: body.replace(/\s+/g, " ").trim().slice(0, 90),
-        dialogues: Array.from(body.matchAll(/(?:(\(S\d+\))\s*:?\s*)?<d>(?:\[Chinese\]\s*)?([\s\S]*?)<\/d>/gi),
-          ([, speaker, line]) => ({ speaker, text: line.trim() }))
-      })),
+      shots: parseDirectorShots(part),
       soundscape: directorSection(part, "overall_soundscape:", "non_diegetic_music:").split(/\r?\n/, 1)[0].slice(0, 120)
     }));
     return { subjects, subParts };
@@ -3034,42 +3848,77 @@
 
   function lintDirectorPrompt(text, { is30s, forbiddenNames = [] }) {
     const chars = text.length;
+    const isBase = isH3BasePrompt(text);
     const hardMax = is30s ? 12_000 : 6_000;
+    const softMax = isBase ? (is30s ? 5_600 : 3_200) : (is30s ? 10_800 : 5_500);
+    const softMin = isBase ? (is30s ? 1_200 : 500) : (is30s ? 6_000 : 2_000);
+    const requiredHeaders = isBase ? baseHeaders : directorHeaders;
     const issues = [];
     const warn = (message) => issues.push({ status: "warn", message });
     const error = (message) => issues.push({ status: "error", message });
     if (chars > hardMax) error("超过 " + hardMax + " 字上限");
-    else if (chars > (is30s ? 10_800 : 5_500)) warn("超过建议字数");
-    else if (chars < (is30s ? 6_000 : 2_000)) warn("字数偏少");
+    else if (chars > softMax) warn("超过建议字数");
+    else if (chars < softMin) warn("字数偏少");
     const subParts = splitSubParts(text);
     if (is30s && (subParts.length !== 2 || text.split(/^\s*-{9}\s*$/m).length !== 2)) error("30s 需要以 --------- 分隔两个完整半段");
+    let hasSpeakerInRetention = false;
+    let hasDialogueInSoundscape = false;
+    let hasShot1NonZero = false;
+    let hasMissingCutTimecode = false;
     for (const [index, part] of subParts.entries()) {
       const lines = part.split(/\r?\n/);
-      const missing = directorHeaders.filter((header) => !lines.some((line) => line.startsWith(header)));
+      const missing = requiredHeaders.filter((header) => !lines.some((line) => line.startsWith(header)));
       if (missing.length) error((is30s ? "半段 " + (index + 1) + " " : "") + "缺少 " + missing.join("、"));
+      if (!isBase) {
+        const retention = directorSection(part, "retention_analysis:", "detailed_description:");
+        if (/\(S\d+(?:\s*,\s*S\d+)*\)/.test(retention)) hasSpeakerInRetention = true;
+      }
+      const soundscape = directorSection(part, "overall_soundscape:", "non_diegetic_music:");
+      if (/<d\b/i.test(soundscape)) hasDialogueInSoundscape = true;
+      const shots = parseDirectorShots(part);
+      for (const shot of shots) {
+        const num = Number(shot.number);
+        if (num === 1 && shot.time) {
+          const sec = parseShotTimestampSec(shot.time);
+          if (sec !== null && sec > 0.001) hasShot1NonZero = true;
+        }
+        if (num >= 2 && !shot.time) hasMissingCutTimecode = true;
+      }
     }
-    if (!subParts.length) error("缺少六区块");
-    if ((text.match(/<[^>]+>/g) || []).some((tag) => !/^<(?:Subject\s+\d+|\/?d)>$/.test(tag))) warn("有非协议尖括号标签");
+    if (!subParts.length) error(isBase ? "缺少三区块" : "缺少六区块");
+    if ((text.match(/<[^>]+>/g) || []).some((tag) => !/^<(?:Subject\s+\d+|\/?d|cutoff|\|cutoff\||\|lyrics_(?:start|end)\|)>$/.test(tag))) warn("有非协议尖括号标签");
     const visuals = text.replace(/<d>[\s\S]*?<\/d>/gi, "");
     const leaked = forbiddenNames.map((name) => name.trim()).filter((name) => name.length >= 2 && visuals.includes(name));
     if (leaked.length) warn("画面描述含专有名词 " + [...new Set(leaked)].join("、"));
     const dialogues = Array.from(text.matchAll(/<d>([\s\S]*?)<\/d>/gi), (match) => match[1]);
     if (dialogues.some((line) => (line.match(/\p{Script=Han}/gu) || []).length > 18)) warn("单条台词超过 18 个汉字");
     if ((text.match(/\b(?:NEVER|NO|ZERO|DO NOT|DON'T)\b/g) || []).length >= 10) warn("全大写否定词过多");
+    if (hasSpeakerInRetention) warn("retention_analysis 中不应出现 (S1) 说话人编号");
+    if (hasDialogueInSoundscape) warn("overall_soundscape 不应放 <d> 对白（旁白/POV 请写回镜头并注明闭嘴）");
+    if (hasShot1NonZero) warn("[Shot 1] 应从 00:00.000 起算或省略起始时间码");
+    if (hasMissingCutTimecode) warn("后续镜头 [Shot 2+] 缺少切换时间码 At MM:SS.mmm");
+    if (dialogues.some((line) => DIALOGUE_DECORATIVE_PUNCT_RE.test(line.replace(/^\s*\[[^\]]+\]\s*/, "")))) {
+      warn("<d> 台词含装饰符号（…/—/~/引号），易干扰口型节奏");
+    }
+    if (BUZZWORD_BLOAT_RE.test(visuals)) warn("含空泛修饰词（如 8k/masterpiece），建议改用具体光影与镜头语言");
     return { status: issues.some((issue) => issue.status === "error") ? "error" : issues.length ? "warn" : "ok", chars, hardMax, issues };
   }
 
   function isDirectorPrompt(text) {
-    return /^(?:subject_definitions:|detailed_description:|<Subject\s+\d+>|\[Shot\s+\d+\]\s*At)/m.test(text.trim());
+    return /^(?:subject_definitions:|detailed_description:|integrated_multimodal_description:|<Subject\s+\d+>|\[Shot\s+\d+\])/m.test(text.trim());
   }
 
   function summarizeJobContinuity(job) {
     const text = job.prompt || "";
     if (!isDirectorPrompt(text)) return cleanRpText(text).slice(0, 600);
     const last = splitSubParts(text).at(-1);
+    const shot = parseDirectorShots(last).at(-1)?.raw.slice(0, 400);
+    if (isH3BasePrompt(last)) {
+      const desc = directorSection(last, "integrated_multimodal_description:", "overall_soundscape:").slice(0, 500);
+      return [shot || desc].filter(Boolean).join("\n");
+    }
     const subjects = directorSection(last, "subject_definitions:", "summary:").slice(0, 500);
     const retention = directorSection(last, "retention_analysis:", "detailed_description:").slice(0, 300);
-    const shot = Array.from(last.matchAll(directorShotRe)).at(-1)?.[0].trim().slice(0, 400);
     return [subjects && "subject_definitions: " + subjects, retention && "retention_analysis: " + retention, shot].filter(Boolean).join("\n");
   }
 
@@ -3113,7 +3962,7 @@
       ...subjectLines.map((line) => element("p", "hint", line)),
       ...subParts.map(({ shots, soundscape }, index) => {
         const lines = shots.flatMap(({ number, time, summary, dialogues }) => [
-          "[Shot " + number + "] At " + time + ": " + summary,
+          "[Shot " + number + "]" + (time ? " At " + time + ": " : " ") + summary,
           ...dialogues.map(({ speaker, text }) => (speaker || "") + "「" + text + "」")
         ]);
         if (subParts.length > 1) lines.unshift("SUB-PART " + (index + 1));
@@ -3194,17 +4043,25 @@
     saveVisualProfile();
   }
 
-  function loadProfileReferences(auto = false) {
+  function hasBoundProfileSlots() {
+    return Boolean(visualProfile && Object.values(activeProfileVariant().slots).some(Boolean));
+  }
+
+  function loadProfileReferences(auto = false, { allowExisting = false } = {}) {
     if (auto && !selectedPreset() && (statusRequest || presetRequest)) {
       const profile = visualProfile;
+      const session = composerSession;
       void Promise.resolve(statusRequest).then(() => presetRequest).then(() => {
-        if (dialog.open && visualProfile === profile && profile.autoLoad && !references.length) loadProfileReferences(true);
+        if (dialog.open && visualProfile === profile && profile.autoLoad && composerSession === session &&
+            (allowExisting || !references.length)) {
+          loadProfileReferences(true, { allowExisting });
+        }
       });
       return;
     }
     const charName = composerCharacter().name || "";
     const slots = activeProfileVariant().slots;
-    const seen = new Set(references.map(({ url }) => url));
+    const seen = new Set(references.map(({ url }) => url).filter(Boolean));
     const pending = Object.entries(PROFILE_SLOTS).flatMap(([id, role]) => {
       const slot = slots[id];
       if (!slot) return [];
@@ -3213,20 +4070,28 @@
       seen.add(url);
       return [{ url, key: slot.key || "", character: charName, role, label: charName ? charName + "·" + role : role }];
     });
-    const loaded = pending.slice(0, Math.max(0, referenceLimit() - references.length));
+    const limit = referenceLimit();
+    const hadExisting = references.length > 0;
+    const loaded = pending.slice(0, Math.max(0, limit - references.length));
     if (loaded.length) {
       references.push(...loaded);
       resetDraftKey();
       renderComposer();
     }
     if (loaded.length < pending.length) {
-      showNotice("参考图已达上限，只加入了前 " + referenceLimit() + " 张。");
+      if (hadExisting && !loaded.length) {
+        showNotice("参考图已达上限（" + limit + " 张），这套造型的图没有加入。");
+      } else if (hadExisting) {
+        showNotice("已加入 " + loaded.length + " 张图，参考图已达上限（" + limit + " 张）。");
+      } else {
+        showNotice("参考图已达上限，只加入了前 " + limit + " 张。");
+      }
     } else if (!auto) {
       showNotice(loaded.length ? "已加入 " + loaded.length + " 张图。" : "这套造型的图已经在参考图里了。");
     }
   }
 
-  function restoreCharacterDraft(restorePrompt, keepCurrent = false) {
+  function restoreCharacterDraft(restorePrompt, keepCurrent = false, { autoLoad = true, allowExisting = false } = {}) {
     const character = composerCharacter();
     const key = String(character.id || character.uuid || character.name || "").trim();
     const profiles = readCharacterMap(STORAGE_KEYS.visualProfiles);
@@ -3240,12 +4105,20 @@
       if (visualProfile.bible) saveCharacterEntry(STORAGE_KEYS.visualProfiles, key, visualProfile, 40);
     }
     if (key !== draftCharKey) {
+      if (keepCurrent && draftCharKey !== null) {
+        composerSession++;
+        removeReferences();
+        optionalAvatar = null;
+        optionalUserAvatar = null;
+      }
       profileVariantName.value = "";
       pendingRelay = null;
     }
     bibleText.value = visualProfile.bible;
     renderVisualProfile();
-    if (visualProfile.autoLoad && !references.length) loadProfileReferences(true);
+    if (autoLoad && visualProfile.autoLoad && (allowExisting || !references.length)) {
+      loadProfileReferences(true, { allowExisting });
+    }
     if (keepCurrent && key === draftCharKey) return;
     if (restorePrompt && activeSegment) {
       prompt.value = "";
@@ -3384,31 +4257,64 @@
     renderComposer();
   }
 
-  async function readChatStream(response, readChoice, onProgress) {
+  async function readChatStream(response, readChoice, onProgress, hasFinishReason) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
     let content = "";
     let lastUpdate = -Infinity;
     let reported = 0;
+    let sawDone = false;
+    let currentEvent = "";
+    const processLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line) {
+        currentEvent = "";
+        return;
+      }
+      if (line.startsWith(":")) return;
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim().toLowerCase();
+        return;
+      }
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (!payload) return;
+      if (payload === "[DONE]") {
+        sawDone = true;
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        throw new Error("AI 的回复中途断了，内容不完整，请重试。");
+      }
+      if (currentEvent === "error") {
+        const detail = parsed?.error?.message || parsed?.message || "AI 接口返回错误";
+        throw new Error("AI 接口返回错误：" + detail);
+      }
+      content += readChoice(parsed)?.delta?.content || "";
+    };
     try {
       for (;;) {
         const { value, done } = await reader.read();
         const lines = (pending + (done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true }))).split("\n");
         pending = lines.pop();
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          content += readChoice(JSON.parse(payload))?.delta?.content || "";
-        }
+        for (const line of lines) processLine(line);
         const now = performance.now();
         if (content.length !== reported && (done || now - lastUpdate >= 120)) {
           reported = content.length;
           lastUpdate = now;
           onProgress?.(reported);
         }
-        if (done) return content;
+        if (done) {
+          if (pending && pending.trim()) processLine(pending);
+          if (!sawDone && !hasFinishReason?.()) {
+            throw new Error("AI 的回复中途断了，内容不完整，请重试。");
+          }
+          return content;
+        }
       }
     } finally { reader.releaseLock(); }
   }
@@ -3506,7 +4412,7 @@
         return choice;
       };
       if (/text\/event-stream/i.test(response.headers.get("Content-Type") || "") && response.body?.getReader) {
-        result.content = await readChatStream(response, readChoice, onProgress);
+        result.content = await readChatStream(response, readChoice, onProgress, () => Boolean(result.finishReason));
       } else {
         result.content = readChoice(await response.json())?.message?.content;
         if (typeof result.content === "string") onProgress?.(result.content.length);
@@ -3521,12 +4427,12 @@
     }
   }
 
-  async function runCompilation(task, { relay = false, presetsUnavailable = false, vision = false } = {}) {
+  async function runCompilation(task, { relay = false, presetsUnavailable = false, vision = false, forceVision = false, temperatureOverride = null } = {}) {
     if (compilation || submitting) return;
     const controller = new AbortController();
     const current = { controller, relay };
     let attachments;
-    const images = vision && optVision.checked
+    const images = (forceVision || (vision && optVision.checked))
       ? references.flatMap((ref, index) => ref.url ? [{ ref, mention: mentionFor(index) }] : []) : [];
     const capMessage = images.length > 4 ? "第 5 张起只发文字说明" : "";
     compilation = current;
@@ -3547,14 +4453,21 @@
           const visionSummary = attachVision && images.length ? "附图：" + (attachments.map(({ mention }) => mention).join("、") || "无") +
             "（共 " + images.length + " 张" + (capMessage ? "，" + capMessage : "") + "）" : "";
           const { content, finishReason } = await callChatModel([{ role: "system", content: system }, { role: "user", content: userContent }], {
-            temperature: { strict: 0.3, expand: 0.5, improvise: 0.7 }[optFidelity.value],
+            temperature: temperatureOverride ?? { strict: 0.3, expand: 0.5, improvise: 0.7 }[optFidelity.value],
             omitTemperature: customAiOmitTemp.checked, maxTokens: customAiMaxTokens.value, useProxy: customAiProxy.checked, presetsUnavailable, visionSummary,
             signal: controller.signal,
             onProgress: (chars) => { if (!controller.signal.aborted) showNotice(label + "… " + chars.toLocaleString() + " 字"); }
           });
           controller.signal.throwIfAborted();
+          const normalizedReason = String(finishReason || "").trim().toLowerCase();
+          if (normalizedReason && !NORMAL_FINISH_REASONS.has(normalizedReason) && !TRUNCATED_FINISH_REASONS.has(normalizedReason)) {
+            throw new Error("AI 的回复异常结束（" + finishReason + "），内容不完整，请重试。");
+          }
           const text = cleanCompiledPrompt(content);
-          const truncated = finishReason === "length" || finishReason === "max_tokens" ? finishReason : "";
+          const truncated = TRUNCATED_FINISH_REASONS.has(normalizedReason) ? finishReason : "";
+          if (!truncated && detectPromptRefusal(text)) {
+            throw new Error("AI 拒绝了这次请求，原来的提示词没有改动。可以把「亲密戏」改成「含蓄」，换一个不审核内容的 AI 接口，或者先点「从参考图生成」存好角色形象，再换成不看图的模型。");
+          }
           if (!truncated && !hasSceneDescription(text)) throw new Error("AI 没有返回内容，请重试。");
           return { text, truncated };
         } finally { clearTimeout(current.timer); }
@@ -3581,11 +4494,16 @@
     if (plan.partsCount > 1 && beats) lines.push("", "<中文分部大纲>", beats);
     if (previousText) {
       const previous = splitSubParts(previousText).at(-1) || previousText;
-      const finalShot = Array.from(previous.matchAll(directorShotRe)).at(-1)?.[0].trim();
-      lines.push("", "<上一段结尾衔接锚点（00:15.000 → 本段 00:00.000 必须帧级承接）>",
-        "subject_definitions:", directorSection(previous, "subject_definitions:", "summary:"),
-        "retention_analysis:", directorSection(previous, "retention_analysis:", "detailed_description:"),
-        finalShot || "");
+      const finalShot = parseDirectorShots(previous).at(-1)?.raw;
+      if (isH3BasePrompt(previous)) {
+        lines.push("", "<上一段结尾衔接锚点（00:15.000 → 本段 00:00.000 必须帧级承接）>",
+          finalShot || directorSection(previous, "integrated_multimodal_description:", "overall_soundscape:"));
+      } else {
+        lines.push("", "<上一段结尾衔接锚点（00:15.000 → 本段 00:00.000 必须帧级承接）>",
+          "subject_definitions:", directorSection(previous, "subject_definitions:", "summary:"),
+          "retention_analysis:", directorSection(previous, "retention_analysis:", "detailed_description:"),
+          finalShot || "");
+      }
     }
     return lines.join("\n");
   }
@@ -3722,9 +4640,12 @@
     const text = prompt.value.trim();
     if (!instruction || !(continuing ? lastTruncated : isDirectorPrompt(text))) return;
     const is30s = isWholePart(text);
-    const system = buildDirectorSystemPrompt({ is30s }, continuing
+    const protocol = isH3BasePrompt(text) ? "base" : "six";
+    const system = buildDirectorSystemPrompt({ is30s, protocol }, continuing
       ? "Seamlessly continue the truncated director protocol from its cutoff. Preserve the existing draft, continuity and timecodes, and output the complete finished protocol, including the existing sections."
-      : "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.");
+      : protocol === "base"
+        ? "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised three-section protocol. Preserve the three headers (integrated_multimodal_description, overall_soundscape, non_diegetic_music), any --------- 30s split, and unaffected timecodes and details."
+        : "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.");
     const resume = continuing && pendingRelay && activeSegment?.partIndex === pendingRelay.nextIndex - 1 ? pendingRelay : null;
     void runCompilation(async (model, visionNote) => {
       const output = await model(system, instruction + "\n\n" + text, continuing ? "正在继续生成" : "正在修改", false);
@@ -3767,6 +4688,9 @@
   });
   $("#refine-trim").addEventListener("click", () => refinePrompt("压缩重复描述至建议字数，保留关键视觉锚点、动作、对白与声景。"));
   $("#refine-dialogue").addEventListener("click", () => refinePrompt("仅润色已有中文台词，使口语自然并符合镜头时长，保留原意与说话人。"));
+  $("#refine-liveness").addEventListener("click", () => refinePrompt("增强人物生命力与口型收束：为可见角色补全微呼吸、眨眼、重心转移与发丝衣料惯性；每句 <d> 台词结束后明确写出嘴唇闭合放松，非说话或旁白时刻注明嘴唇保持闭合，保留原剧情与结构。"));
+  $("#refine-camera").addEventListener("click", () => refinePrompt("强化 H3 运镜表达：用 H3 官方运镜原语（Push In、Pull Out、Pan、Truck、Arc Shot、Tracking Shot 等加幅度与速度）优化每镜单一明确的机位运动与景别递进，保留原剧情、台词与结构。"));
+  $("#refine-audio").addEventListener("click", () => refinePrompt("升级声景与配乐：将 overall_soundscape 精炼为 1–4 句具象环境底噪、近场衣料/接触拟音与非语言呼吸混响（严禁放入 <d> 对白），并将 non_diegetic_music 优化为具体器乐节奏或在亲密/纯对白场景设为 N/A，保留镜头正文与结构。"));
   $("#refine-apply").addEventListener("click", () => refinePrompt(refineInput.value.trim()));
   refineInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -3832,6 +4756,64 @@
       showNotice("角色形象已保存。");
     });
   });
+  $("#bible-extract-vision").addEventListener("click", () => {
+    if (!references.length) { showNotice("请先添加参考图。", true); return; }
+    const mapping = references.slice(0, 4).map((ref, i) => mentionFor(i, "图片") + "（" + (ref.character
+      ? ref.character + " · " + (ref.role || "人物外观") : (ref.role || ref.label || "参考图")) + "）").join("、");
+    void runCompilation(async (model, visionNote) => {
+      const { text } = await model(
+        "You are a clinical visual continuity analyst for MiniMax H3 video generation. Inspect the attached reference image(s) and output ONLY a concise 300-600 character objective English Subject Bible describing observable face structure, apparent age, hair color/style, eye color, realistic adult body build, clothing fabrics/colors/accessories, and lighting palette. Unify multiple views of the same person into one <Subject 1> anchor. Use neutral camera-observable prose without bare names, markdown fences, or commentary.",
+        "Extract an objective visual Subject Bible from the attached reference images: " + mapping,
+        "正在生成角色形象", true);
+      bibleText.value = text;
+      saveBible();
+      showNotice("角色形象已保存，之后可以不用把参考图发给 AI 了。" + visionNote);
+    }, { forceVision: true, temperatureOverride: 0.2 });
+  });
+
+  function applyRecipe(recipe, useReadyPrompt) {
+    if (submitting || compilation) return;
+    if (recipe.protocol) optProtocol.value = recipe.protocol;
+    if (recipe.intimacy) optIntimacy.value = recipe.intimacy;
+    if (recipe.style) optStyle.value = recipe.style;
+    if (recipe.pov) optPov.value = recipe.pov;
+    if (recipe.dialogue) optDialogue.value = recipe.dialogue;
+    savePrefs();
+    if (useReadyPrompt && recipe.readyPrompt) {
+      previousPrompt = { text: prompt.value };
+      lastTruncated = "";
+      prompt.value = recipe.readyPrompt;
+      promptEdited();
+      lastCompiledText = prompt.value;
+      renderComposer();
+      showNotice("已填入「" + recipe.title + "」。");
+    } else {
+      focusNote.value = recipe.focus || "";
+      renderComposer();
+      showNotice("已套用「" + recipe.title + "」，点「AI 生成提示词」继续。");
+    }
+  }
+
+  recipeList.replaceChildren(...H3_PROMPT_RECIPES.map((recipe) => {
+    const card = element("div", "recipe-card");
+    const head = element("div", "recipe-head");
+    head.append(element("span", "recipe-title", recipe.title), element("span", "state", recipe.tag));
+    const actions = element("div", "row");
+    const applyBtn = element("button", "btn sm soft", "套用");
+    applyBtn.type = "button";
+    applyBtn.dataset.recipeIdea = recipe.id;
+    applyBtn.addEventListener("click", () => applyRecipe(recipe, false));
+    actions.append(applyBtn);
+    if (recipe.readyPrompt) {
+      const fillBtn = element("button", "btn sm", "填入范例");
+      fillBtn.type = "button";
+      fillBtn.dataset.recipeFill = recipe.id;
+      fillBtn.addEventListener("click", () => applyRecipe(recipe, true));
+      actions.append(fillBtn);
+    }
+    card.append(head, element("p", "hint", recipe.desc), actions);
+    return card;
+  }));
   beatSheet.addEventListener("change", saveScriptDraft);
   $("#gen-beats").addEventListener("click", () => {
     const preset = selectedPreset();
@@ -3907,7 +4889,8 @@
         file = await readBoundedBlob(image, MAX_BYTES.image, "单张参考图最大为 20 MB。");
       }
       const limit = MAX_BYTES[kind];
-      if (!file || file.size > limit) throw new Error("参考素材超出大小限制（最大 " + Math.round(limit / 1048576) + " MB）。");
+      if (!file) throw new Error("请重新添加参考素材。");
+      if (file.size > limit) throw new Error("参考素材太大（最大 " + Math.round(limit / 1048576) + " MB）。");
       const form = new FormData();
       form.set("kind", kind);
       form.set("file", file, file.name || item.name || ("reference." + (kind === "image" ? "png" : kind === "video" ? "mp4" : "mp3")));
@@ -3947,47 +4930,111 @@
       hasSubParts: splitSubParts(scriptParts[activeSegment.partIndex].text).length === 2,
       totalParts: Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30))
     } : undefined;
+    const accountScope = currentAccountScope();
+    const opts = {
+      seconds: !secondsField.hidden && Number(optSeconds.value) > 0 ? Number(optSeconds.value) : null,
+      interpolate: optInterpolate.value ? optInterpolate.value === "true" : null,
+      width: optResolution.value ? Number(optResolution.value.split("x")[0]) : null,
+      height: optResolution.value ? Number(optResolution.value.split("x")[1]) : null,
+      steps: stepsValue
+    };
+    const fingerprint = buildComposerFingerprint(accountScope, presetInput.value, text, opts);
     submitting = true;
     renderComposer();
+    let pendingEntry = null;
     try {
-      if (!draftKey) draftKey = crypto.randomUUID();
-      const images = [];
-      for (let i = 0; i < references.length; i++) {
-        showNotice("正在上传参考图 " + (i + 1) + " / " + references.length + "…");
-        images.push(await uploadAsset(references[i], "image"));
+      const matched = (draftKey && pendingSubmissions.get(draftKey)?.kind === "create" &&
+        (pendingSubmissions.get(draftKey).accountScope || "") === accountScope &&
+        pendingSubmissions.get(draftKey).fingerprint === fingerprint)
+        ? pendingSubmissions.get(draftKey)
+        : findPendingSubmission({ kind: "create", fingerprint, accountScope });
+      let payload;
+      let assetMeta;
+      let key;
+      if (matched) {
+        key = matched.key;
+        draftKey = key;
+        payload = matched.payload;
+        assetMeta = matched.assetMeta || {};
+        pendingEntry = matched;
+        showNotice("上次同样的提交还没确认，这次不会重复扣次数…");
+      } else {
+        if (!draftKey) draftKey = crypto.randomUUID();
+        key = draftKey;
+        const images = [];
+        for (let i = 0; i < references.length; i++) {
+          showNotice("正在上传参考图 " + (i + 1) + " / " + references.length + "…");
+          images.push(await uploadAsset(references[i], "image"));
+        }
+        const refVideoRefs = [];
+        for (let i = 0; i < refVideos.length; i++) {
+          showNotice("正在上传参考视频 " + (i + 1) + " / " + refVideos.length + "…");
+          refVideoRefs.push(await uploadAsset(refVideos[i], "video"));
+        }
+        const refAudioRefs = [];
+        for (let i = 0; i < refAudios.length; i++) {
+          showNotice("正在上传参考音频 " + (i + 1) + " / " + refAudios.length + "…");
+          refAudioRefs.push(await uploadAsset(refAudios[i], "audio"));
+        }
+        payload = { preset: presetInput.value, prompt: text, images };
+        if (opts.seconds !== null) payload.seconds = opts.seconds;
+        if (opts.interpolate !== null) payload.interpolate = opts.interpolate;
+        if (opts.width !== null && opts.height !== null) [payload.width, payload.height] = [opts.width, opts.height];
+        if (opts.steps !== null) payload.sampler_steps = opts.steps;
+        if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
+        if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
+        assetMeta = {
+          ...(references.length ? {
+            imageRoles: references.map(({ role }) => role || "构图插图"),
+            imageMeta: references.map((ref) => ({
+              role: ref.role || "构图插图",
+              label: ref.label || ref.role || "构图插图",
+              ...(ref.character ? { character: ref.character } : {}),
+              ...(ref.key ? { key: ref.key } : {}),
+              ...(persistableRefUrl(ref.url) ? { url: persistableRefUrl(ref.url) } : {}),
+              ...(ref.fromFrame ? { fromFrame: true } : {})
+            }))
+          } : {}),
+          ...(refVideos.length ? { refVideoNames: refVideos.map(({ name }) => name || "参考视频") } : {}),
+          ...(refAudios.length ? { refAudioNames: refAudios.map(({ name }) => name || "参考音频") } : {})
+        };
+        const nowIso = new Date().toISOString();
+        pendingEntry = {
+          key,
+          kind: "create",
+          state: "submitting",
+          accountScope,
+          baseUrl: status?.baseUrl || "",
+          fingerprint,
+          preset: payload.preset,
+          prompt: text,
+          characterName: charName,
+          payload,
+          assetMeta,
+          ...(series ? { series } : {}),
+          lastError: "",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        pendingSubmissions.set(key, pendingEntry);
       }
-      const refVideoRefs = [];
-      for (let i = 0; i < refVideos.length; i++) {
-        showNotice("正在上传参考视频 " + (i + 1) + " / " + refVideos.length + "…");
-        refVideoRefs.push(await uploadAsset(refVideos[i], "video"));
-      }
-      const refAudioRefs = [];
-      for (let i = 0; i < refAudios.length; i++) {
-        showNotice("正在上传参考音频 " + (i + 1) + " / " + refAudios.length + "…");
-        refAudioRefs.push(await uploadAsset(refAudios[i], "audio"));
-      }
-      showNotice("提交中…");
-      const payload = { preset: presetInput.value, prompt: text, images };
-      if (!secondsField.hidden && Number(optSeconds.value) > 0) payload.seconds = Number(optSeconds.value);
-      if (optInterpolate.value) payload.interpolate = optInterpolate.value === "true";
-      if (optResolution.value) [payload.width, payload.height] = optResolution.value.split("x").map(Number);
-      if (stepsValue !== null) payload.sampler_steps = stepsValue;
-      if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
-      if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
+      pendingEntry.state = "submitting";
+      pendingEntry.updatedAt = new Date().toISOString();
+      writePendingSubmissions();
+      renderPendingSubmissions();
+      showNotice(matched ? "正在恢复上次的提交…" : "提交中…");
       const data = await post("/jobs", {
         ...payload,
-        idempotencyKey: draftKey,
+        ...assetMeta,
+        idempotencyKey: key,
         ...(charName ? { characterName: charName } : {})
       });
-      updateJob(data, {
-        ...payload,
-        imageRoles: references.map(({ role }) => role),
-        refVideoNames: refVideos.map(({ name }) => name),
-        refAudioNames: refAudios.map(({ name }) => name)
-      }, charName, series);
-      if (data.job.status === "done" && status?.r2Enabled) {
-        void request("/jobs/" + data.job.id).then((result) => {
-          if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
+      const updated = updateJob(data, { ...payload, ...assetMeta }, charName, series || pendingEntry.series);
+      pendingSubmissions.delete(key);
+      writePendingSubmissions();
+      if (updated && updated.status === "done" && status?.r2Enabled && !updated.persisted) {
+        void request("/jobs/" + updated.id, updated.accountScope ? { headers: { "X-H3-Account-Scope": updated.accountScope } } : {}).then((result) => {
+          if (!localJobs.has(updated.id) || jobActions.has(updated.id)) return;
           updateJob(result, null, charName);
           renderLibrary();
         }).catch(() => {});
@@ -3995,24 +5042,85 @@
       resetDraftKey();
       renderLibrary();
       if (dialog.open) selectTab("library");
-      showNotice("已提交，正在生成。");
+      showNotice(data.replayed ? "已找回上次提交的视频，没有重复扣次数。" : "已提交，正在生成。");
       schedulePoll(2500);
     } catch (error) {
-      showNotice(error.message, true);
+      if (pendingEntry) {
+        if (isDefinitiveNonChargeError(error)) {
+          pendingSubmissions.delete(pendingEntry.key);
+          if (draftKey === pendingEntry.key) resetDraftKey();
+        } else {
+          pendingEntry.state = "ambiguous";
+          pendingEntry.lastError = error.message;
+          pendingEntry.updatedAt = new Date().toISOString();
+        }
+        writePendingSubmissions();
+        renderLibrary();
+      }
+      showNotice(pendingEntry && !isDefinitiveNonChargeError(error)
+        ? error.message + "（再点一次或刷新后重试，不会重复扣次数。）"
+        : error.message, true);
     } finally {
       submitting = false;
       renderComposer();
     }
   });
 
+  function persistableRefUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return "";
+    try {
+      const parsed = new URL(rawUrl, location.href);
+      if (parsed.origin === location.origin && parsed.pathname.startsWith("/image/api/")) {
+        return parsed.pathname + parsed.search;
+      }
+      return parsed.protocol === "https:" ? parsed.href : "";
+    } catch { return ""; }
+  }
+
+  function isCharacterRef(ref) {
+    return Boolean(ref?.character || ref?.role === "人物外观" || Object.values(PROFILE_SLOTS).includes(ref?.role));
+  }
+
+  function restoreInputReferences(input, { skipContinuationFrame = false } = {}) {
+    if (!Array.isArray(input?.images)) return [];
+    return input.images.flatMap((uploaded, i) => {
+      const meta = input.imageMeta?.[i];
+      if (skipContinuationFrame && i === 0 && meta?.fromFrame) return [];
+      const role = meta?.role || input.imageRoles?.[i] || "构图插图";
+      const character = meta?.character || "";
+      const label = meta?.label || (character ? character + "·" + role : role);
+      const key = meta?.key || "";
+      const rawUrl = meta?.url || (key ? galleryReference(key).url : "");
+      let url = "";
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl, location.href);
+          if (parsed.protocol === "https:" || parsed.origin === location.origin) url = parsed.href;
+        } catch {}
+      }
+      return [{
+        uploaded,
+        role,
+        label,
+        origIndex: i,
+        ...(character ? { character } : {}),
+        ...(key ? { key } : {}),
+        ...(url ? { url } : {}),
+        ...(meta?.fromFrame ? { fromFrame: true } : {})
+      }];
+    });
+  }
+
   function populateComposer(text, refs, preset, source, {
-    context = null, anchorIndex = null, selectAnchor = false, avatar = null, userAvatar = null, excerpt = "", keepReferences = false
+    context = null, anchorIndex = null, selectAnchor = false, avatar = null, userAvatar = null, excerpt = "",
+    keepReferences = false, autoLoadProfile = true, fallbackAvatar = false
   } = {}) {
     openDrawer("compose", source, false);
     if (submitting) {
       showNotice("请等待当前任务提交完成。");
       return;
     }
+    composerSession++;
     stopCompilation();
     closeGallery();
     removeReferences();
@@ -4043,26 +5151,34 @@
     focusNote.value = "";
     const limit = referenceLimit();
     references = keepReferences ? refs : refs.slice(0, limit);
-    restoreCharacterDraft(!text);
+    restoreCharacterDraft(!text, false, { autoLoad: autoLoadProfile, allowExisting: true });
+    if (fallbackAvatar && !references.length && avatar && limit > 0 &&
+        !(autoLoadProfile && visualProfile?.autoLoad && hasBoundProfileSlots())) {
+      references.push({ ...avatar });
+      renderComposer();
+    }
     if (!keepReferences && refs.length > limit) showNotice("参考图已达上限，多出的没有添加。");
     return true;
   }
 
   function recompose(job, source) {
     const { input } = job;
-    const refs = (input?.images || []).map((uploaded, i) => {
-      const role = input.imageRoles?.[i] || "构图插图";
-      return { uploaded, role, label: role };
-    });
-    if (!populateComposer(input?.prompt ?? job.prompt, refs, input?.preset || job.preset, source, { keepReferences: true })) return;
+    const refs = restoreInputReferences(input).map(({ origIndex: _i, ...ref }) => ref);
+    const context = job.characterName ? { character: { name: job.characterName } } : null;
+    if (!populateComposer(input?.prompt ?? job.prompt, refs, input?.preset || job.preset, source, {
+      context, keepReferences: true, autoLoadProfile: false
+    })) return;
     refVideos = (input?.ref_videos || []).map((uploaded, i) => ({ uploaded, name: input.refVideoNames?.[i] || "参考视频" }));
     refAudios = (input?.ref_audios || []).map((uploaded, i) => ({ uploaded, name: input.refAudioNames?.[i] || "参考音频" }));
     setSegmentSeconds(selectedPreset()?.defaultSeconds);
     const restoredSeconds = setSegmentSeconds(input?.seconds ?? job.seconds);
     const dimensions = (value) => value?.width && value?.height ? value.width + "x" + value.height : "";
-    optResolution.value = [dimensions(input), dimensions(job)].find((size) => size && [...optResolution.options].some((option) => option.value === size)) || "";
-    optInterpolate.value = typeof input?.interpolate === "boolean" ? String(input.interpolate) : "";
-    optSteps.value = Number.isInteger(input?.sampler_steps) ? input.sampler_steps : "";
+    const targetSize = input ? dimensions(input) : dimensions(job);
+    optResolution.value = targetSize && [...optResolution.options].some((option) => option.value === targetSize) ? targetSize : "";
+    const interp = input ? input.interpolate : job.interpolate;
+    optInterpolate.value = typeof interp === "boolean" ? String(interp) : "";
+    const steps = input ? input.sampler_steps : (job.samplerSteps ?? job.sampler_steps);
+    optSteps.value = Number.isInteger(steps) ? steps : "";
     if (restoredSeconds || optResolution.value || optInterpolate.value || optSteps.value || refVideos.length || refAudios.length) advancedBox.open = true;
     renderComposer();
     if (!input) showNotice("已填入提示词和规格，参考素材需要重新添加。");
@@ -4115,21 +5231,51 @@
         character: job.characterName ? { name: job.characterName } : null,
         prevScene: { characterName: job.characterName || "", summary: summarizeJobContinuity(job) }
       };
-      const refs = [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }];
+      const frameRef = { file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图", fromFrame: true };
+      const hadLeadingFrame = Boolean(job.input?.imageMeta?.[0]?.fromFrame);
+      const rawCarried = restoreInputReferences(job.input, { skipContinuationFrame: true });
+      const targetPreset = presetChoices.find((item) => item.name === job.preset) || selectedPreset();
+      const maxImgs = targetPreset?.maxImages ?? 7;
+      const maxCarried = Math.max(0, maxImgs - 1);
+      const carried = rawCarried.length <= maxCarried ? rawCarried
+        : [...rawCarried.filter(isCharacterRef), ...rawCarried.filter((ref) => !isCharacterRef(ref))].slice(0, maxCarried);
+      const refs = [frameRef, ...carried.map(({ origIndex: _i, ...ref }) => ref)];
       let text = nextSeg?.text || "@图片1 承接上一幕画面，";
       if (nextSeg) {
-        for (const uploaded of job.input?.images?.slice(1) || []) refs.push({ uploaded, role: "构图插图" });
+        if (carried.length) {
+          const needsCompileShift = !hadLeadingFrame ||
+            (/@图片1(?!\d)/.test(text) && !/@图片[2-9]\d*/.test(text));
+          const mentionMap = new Map(carried.map((item, idx) => [
+            needsCompileShift && hadLeadingFrame ? idx + 1 : item.origIndex + 1,
+            idx + 2
+          ]));
+          if ([...mentionMap].some(([from, to]) => from !== to)) {
+            text = text.replace(/<d>[\s\S]*?<\/d>|@图片([0-9]+)/gi, (full, num) => {
+              if (!num) return full;
+              const mapped = mentionMap.get(Number(num));
+              return mapped ? "@图片" + mapped : full;
+            });
+          }
+        }
         if (!/@图片1(?!\d)/.test(text)) {
-          text = /^<Subject 1>/m.test(text)
-            ? text.replace(/^<Subject 1>[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1): ")
-            : "Use @图片1 as the opening continuity frame.\n" + text;
+          if (/^<Subject 1>[ \t]*\(([^)]+)\)[ \t]*:?[ \t]*/m.test(text)) {
+            text = text.replace(/^<Subject 1>[ \t]*\(([^)]+)\)[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1, $1): ");
+          } else if (/^<Subject 1>/m.test(text)) {
+            text = text.replace(/^<Subject 1>[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1): ");
+          } else {
+            text = "Use @图片1 as the opening continuity frame.\n" + text;
+          }
         }
       }
-      populateComposer(text, refs, job.preset, button, { context, keepReferences: true });
+      const hasCarriedChar = carried.some(isCharacterRef);
+      populateComposer(text, refs, job.preset, button, { context, keepReferences: true, autoLoadProfile: !hasCarriedChar });
+      refVideos = (job.input?.ref_videos || []).map((uploaded, i) => ({ uploaded, name: job.input.refVideoNames?.[i] || "参考视频" }));
+      refAudios = (job.input?.ref_audios || []).map((uploaded, i) => ({ uploaded, name: job.input.refAudioNames?.[i] || "参考音频" }));
+      if (refVideos.length || refAudios.length) advancedBox.open = true;
       if (nextSeg) {
-        refVideos = (job.input?.ref_videos || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
-        refAudios = (job.input?.ref_audios || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
         loadPart(nextSeg.partIndex, nextSeg.subPartIndex, text);
+      } else {
+        renderComposer();
       }
       showNotice(nextSeg ? "已把最后一帧设为 @图片1，接着拍" + nextSeg.label + "。" :
         "已把当前画面设为 @图片1，可以接着写下一段。");
@@ -4146,7 +5292,14 @@
     libraryJobs.delete(id);
     saveChecks.delete(id);
     batchIds.delete(id);
-    pendingUpscales.delete(id);
+    let pendingChanged = false;
+    for (const [key, entry] of pendingSubmissions) {
+      if (entry.kind === "upscale" && entry.sourceJobId === id) {
+        pendingSubmissions.delete(key);
+        pendingChanged = true;
+      }
+    }
+    if (pendingChanged) writePendingSubmissions();
   }
 
   function renderBatchBar() {
@@ -4181,13 +5334,44 @@
     showNotice("删除中…");
     let deletedCount = 0;
     const failed = [];
-    for (let i = 0; i < ids.length; i += 12) {
-      const chunk = ids.slice(i, i + 12);
+    const warnings = [];
+    const serverIds = [];
+    for (const id of ids) {
+      const local = localJobs.get(id);
+      const shared = libraryJobs.get(id);
+      if (local && !shared && !local.persisted && isJobAccountMismatch(local)) {
+        removeJob(id);
+        deletedCount++;
+        warnings.push("视频 " + id + " 用的是另一个接口或卡密，只删了本机记录");
+      } else {
+        serverIds.push(id);
+      }
+    }
+    for (let i = 0; i < serverIds.length; i += 12) {
+      const chunk = serverIds.slice(i, i + 12);
+      const accountScopes = {};
+      for (const id of chunk) {
+        const scope = localJobs.get(id)?.accountScope || libraryJobs.get(id)?.accountScope || "";
+        if (scope) accountScopes[id] = scope;
+      }
       try {
-        const data = await post("/jobs/batch-delete", { ids: chunk });
+        const data = await post("/jobs/batch-delete", {
+          ids: chunk,
+          ...(Object.keys(accountScopes).length ? { accountScopes } : {})
+        });
         for (const id of data.deleted) removeJob(id);
         deletedCount += data.deleted.length;
-        failed.push(...data.failed);
+        for (const item of data.failed || []) {
+          if (item.partial && item.r2Deleted && !item.upstreamDeleted) {
+            libraryJobs.delete(item.id);
+            const existing = localJobs.get(item.id);
+            if (existing) {
+              localJobs.set(item.id, { ...existing, persisted: false, archiveState: "failed", archiveError: "已删除保存的视频，视频服务那边没删掉" });
+            }
+          }
+          failed.push(item);
+        }
+        for (const warn of data.warnings || []) warnings.push(warn.warning);
       } catch (error) {
         failed.push(...chunk.map((id) => ({ id, error: error.message })));
       }
@@ -4200,54 +5384,152 @@
     renderLibrary();
     schedulePoll();
     await refreshLibrary(true);
-    showNotice("已删除 " + deletedCount + " 条。" + (failed.length ? " " + failed.length + " 条删除失败：" + failed[0].error : ""), Boolean(failed.length));
+    const tail = failed.length
+      ? " " + failed.length + " 个删除失败：" + failed[0].error
+      : warnings.length ? " " + warnings[0] : "";
+    showNotice("已删除 " + deletedCount + " 个。" + tail, Boolean(failed.length));
   });
 
   async function runJobAction(job, action) {
     if (jobActions.has(job.id)) return;
-    if (action === "delete" && !await ask(ui, "删除视频", "删除后无法恢复。")) return;
+    if ((action === "cancel" || action === "persist") && isJobAccountMismatch(job)) {
+      showNotice("这个视频用的是另一个接口或卡密，请换回去再" + (action === "cancel" ? "取消。" : "保存。"), true);
+      return;
+    }
+    if (action === "delete") {
+      const localOnlyMismatch = !job.persisted && isJobAccountMismatch(job);
+      const promptMsg = localOnlyMismatch
+        ? "这个视频用的是另一个接口或卡密，只会删除本机记录。"
+        : "删除后无法恢复。";
+      if (!await ask(ui, "删除视频", promptMsg)) return;
+      if (localOnlyMismatch) {
+        removeJob(job.id);
+        writeHistory();
+        renderLibrary();
+        schedulePoll();
+        showNotice("已删除本机记录。");
+        return;
+      }
+    }
     jobActions.add(job.id);
     showNotice("");
     renderLibrary();
     try {
       if (action === "delete") {
-        await request("/jobs/" + job.id, { method: "DELETE" });
-        removeJob(job.id);
-        writeHistory();
-        showNotice("已删除");
+        const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
+        try {
+          const res = await request("/jobs/" + job.id, { method: "DELETE", headers });
+          removeJob(job.id);
+          writeHistory();
+          showNotice(res?.warning || "已删除");
+        } catch (error) {
+          if (error?.partial && error.r2Deleted && !error.upstreamDeleted) {
+            libraryJobs.delete(job.id);
+            const current = localJobs.get(job.id) || job;
+            localJobs.set(job.id, {
+              ...current,
+              persisted: false,
+              archiveState: "failed",
+              archiveError: "已删除保存的视频，视频服务那边没删掉"
+            });
+            writeHistory();
+            throw new Error("已删除保存的视频，但视频服务那边没删掉（" + error.message + "），可以再点一次删除。");
+          }
+          throw error;
+        }
       } else if (action === "upscale") {
         const up = findUpscalePreset();
         if (!up) throw new Error("暂无可用的高清放大规格");
-        let pending = pendingUpscales.get(job.id);
-        if (!pending || pending.preset !== up.name) {
-          pending = { preset: up.name, key: crypto.randomUUID(), video: null };
-          pendingUpscales.set(job.id, pending);
-        }
-        if (!pending.video) {
+        const accountScope = currentAccountScope();
+        const fp = "upscale:" + accountScope + ":" + job.id + ":" + up.name;
+        let pending = findPendingSubmission({ kind: "upscale", sourceJobId: job.id, preset: up.name, accountScope });
+        let videoRef = pending?.payload?.video || null;
+        if (!videoRef) {
           showNotice("正在上传视频…");
           const response = await fetch(mediaPath(job.id) + "?kind=video");
           if (!response.ok) throw new Error("读取视频失败（HTTP " + response.status + "）");
           const file = await readBoundedBlob(response, MAX_BYTES.video, "要放大的视频最大 64 MB。", "video/mp4");
-          pending.video = await uploadAsset({ file, name: "video-" + job.id + ".mp4" }, "video");
+          videoRef = await uploadAsset({ file, name: "video-" + job.id + ".mp4" }, "video");
         }
-        const payload = { preset: up.name, video: pending.video, prompt: job.prompt, characterName: job.characterName };
+        const payload = { preset: up.name, video: videoRef, prompt: job.prompt };
+        if (!pending) {
+          const nowIso = new Date().toISOString();
+          pending = {
+            key: crypto.randomUUID(),
+            kind: "upscale",
+            state: "submitting",
+            accountScope,
+            baseUrl: status?.baseUrl || "",
+            fingerprint: fp,
+            sourceJobId: job.id,
+            preset: up.name,
+            prompt: job.prompt || "",
+            characterName: job.characterName || "",
+            payload,
+            assetMeta: {},
+            lastError: "",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          pendingSubmissions.set(pending.key, pending);
+        } else {
+          pending.payload = payload;
+          pending.state = "submitting";
+          pending.updatedAt = new Date().toISOString();
+        }
+        writePendingSubmissions();
+        renderPendingSubmissions();
         try {
-          const created = await post("/jobs", { ...payload, idempotencyKey: pending.key });
-          pendingUpscales.delete(job.id);
-          updateJob(created, payload, job.characterName);
-          showNotice("已提交，正在生成。");
+          const created = await post("/jobs", {
+            ...payload,
+            ...(job.characterName ? { characterName: job.characterName } : {}),
+            idempotencyKey: pending.key
+          });
+          pendingSubmissions.delete(pending.key);
+          writePendingSubmissions();
+          updateJob(created, { ...payload, characterName: job.characterName }, job.characterName);
+          showNotice(created.replayed ? "已找回上次提交的高清放大，没有重复扣次数。" : "已提交，正在生成。");
         } catch (error) {
-          // 明确的 4xx 业务拒绝时释放缓存（如上传引用失效），网络/5xx/408/429 保留原引用与幂等键防重扣。
-          if (error?.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-            pendingUpscales.delete(job.id);
+          // 明确的 4xx 业务拒绝时释放缓存（如上传引用失效），网络/5xx/408/409/429 保留原引用与幂等键防重扣。
+          if (isDefinitiveNonChargeError(error)) {
+            pendingSubmissions.delete(pending.key);
+          } else {
+            pending.state = "ambiguous";
+            pending.lastError = error.message;
+            pending.updatedAt = new Date().toISOString();
           }
+          writePendingSubmissions();
           throw error;
         }
       } else {
-        const body = action === "persist" && job.characterName ? { characterName: job.characterName } : {};
-        const data = await post("/jobs/" + job.id + "/" + action, body);
-        updateJob(data, null, job.characterName);
-        showNotice(action === "persist" ? "已保存" : "已取消");
+        const body = action === "persist" ? {
+          ...(job.characterName ? { characterName: job.characterName } : {}),
+          ...(job.input ? { input: job.input } : {}),
+          ...(job.accountScope ? { accountScope: job.accountScope } : {})
+        } : {
+          ...(job.accountScope ? { accountScope: job.accountScope } : {})
+        };
+        try {
+          const data = await post("/jobs/" + job.id + "/" + action, body);
+          updateJob(data, null, job.characterName);
+          if (action === "persist" && dialog.open && selectedTab === "library") void refreshLibrary(true);
+          showNotice(action === "persist" ? "已保存" : "已取消");
+        } catch (error) {
+          if (action === "persist") {
+            const current = localJobs.get(job.id);
+            if (current && !current.persisted) {
+              localJobs.set(job.id, {
+                ...current,
+                archiveState: "failed",
+                archiveError: error.message,
+                ...(error.status === 413 || error.code === "r2_disabled" ? { archivePermanentFail: true } : {}),
+                ...(error.status === 404 ? { status: "expired", hasVideo: false, archivePermanentFail: true } : {})
+              });
+              writeHistory();
+            }
+          }
+          throw error;
+        }
       }
     } catch (error) {
       showNotice(error.message, true);
@@ -4278,9 +5560,15 @@
     }
     meta.append(element("h3", "", name));
     if (job.characterName) meta.append(element("span", "char-tag", job.characterName));
+    const accountMismatch = isJobAccountMismatch(job);
+    const archiveFailed = Boolean(!job.persisted && job.status === "done" && job.archiveState === "failed");
     const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "失败", cancelled: "已取消", expired: "已过期" };
-    const stateText = job.persisted ? "已保存" : labels[job.status] || "状态未知";
-    const stateClass = job.status === "failed" ? "state error" : (job.persisted || job.status === "done") ? "state ok" : "state";
+    const stateText = job.persisted ? "已保存"
+      : accountMismatch ? "其他卡密"
+      : archiveFailed ? "保存失败"
+      : labels[job.status] || "状态未知";
+    const stateClass = (job.status === "failed" || archiveFailed) ? "state error"
+      : (job.persisted || (job.status === "done" && !accountMismatch)) ? "state ok" : "state";
     heading.append(meta, element("span", stateClass, stateText));
     card.append(heading);
     if (job.prompt) {
@@ -4298,9 +5586,13 @@
         card.append(toggle);
       }
     }
+    if (accountMismatch) {
+      card.append(element("p", "hint", "这个视频用的是另一个接口或卡密" + (job.baseUrl ? "（" + shortHost(job.baseUrl) + "）" : "") + "，请换回去再查看、取消或保存。"));
+    }
     if (job.progress && active(job)) card.append(element("p", "hint", job.progress));
     if (job.error && job.status === "failed") card.append(element("p", "error-text", job.error));
-    if (job.hasVideo) {
+    if (!job.persisted && job.archiveError) card.append(element("p", "error-text", "保存失败：" + job.archiveError));
+    if (job.hasVideo && !accountMismatch) {
       const video = document.createElement("video");
       video.controls = true;
       video.playsInline = true;
@@ -4309,12 +5601,13 @@
       if (job.hasPoster) video.dataset.poster = mediaPath(job.id) + "?kind=poster";
       video.addEventListener("error", async () => {
         const previous = localJobs.get(job.id);
-        if (!status?.authenticated || jobActions.has(job.id) || !video.isConnected) return;
+        if (!status?.authenticated || jobActions.has(job.id) || !video.isConnected || isJobAccountMismatch(job)) return;
         try {
-          const result = await request("/jobs/" + job.id);
+          const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
+          const result = await request("/jobs/" + job.id, { headers });
           if (localJobs.get(job.id) === previous && !jobActions.has(job.id)) updateJob(result);
         } catch (error) {
-          if (error.status === 404 && localJobs.get(job.id) === previous && !jobActions.has(job.id)) {
+          if (error.status === 404 && !isJobAccountMismatch(job) && localJobs.get(job.id) === previous && !jobActions.has(job.id)) {
             libraryJobs.delete(job.id);
             localJobs.set(job.id, { ...job, status: "expired", hasVideo: false, persisted: false });
             writeHistory();
@@ -4325,22 +5618,24 @@
       card.append(video);
     }
     const actions = element("div", "row");
-    const actionButton = (label, cls, action, name) => {
+    const actionButton = (label, cls, action, name, disabled = false) => {
       const button = element("button", "btn sm " + cls, label);
       button.type = "button";
-      button.disabled = jobActions.has(job.id);
+      button.disabled = jobActions.has(job.id) || disabled;
       if (name) button.dataset.action = name;
       button.addEventListener("click", () => action(button));
       actions.append(button);
     };
-    if (job.hasVideo) {
+    if (job.hasVideo && !accountMismatch) {
       const link = element("a", "btn sm", "下载");
       link.href = mediaPath(job.id) + "?kind=video&download=1";
       link.download = "";
       actions.append(link);
-      if (status?.r2Enabled && !job.persisted) actionButton("保存", "soft", () => runJobAction(job, "persist"));
+      if (status?.r2Enabled && !job.persisted) actionButton(archiveFailed ? "重新保存" : "保存", "soft", () => runJobAction(job, "persist"));
+    } else if (job.hasVideo && accountMismatch && status?.r2Enabled && !job.persisted) {
+      actionButton("保存", "soft", () => runJobAction(job, "persist"), "persist", true);
     }
-    if (job.status === "done" && job.hasVideo) {
+    if (job.status === "done" && job.hasVideo && !accountMismatch) {
       actionButton("从这一帧接着拍", "", (button) => captureVideoFrame(card, job, button));
       if (hasNextSegment) actionButton("接着拍下一段", "soft", (button) => {
         const nextSeg = nextSeriesSegment(job);
@@ -4349,7 +5644,7 @@
       }, "next-part");
       if (findUpscalePreset()) actionButton("高清放大", "", () => runJobAction(job, "upscale"));
     }
-    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"));
+    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
     actionButton("再做一个", "", (button) => recompose(job, button));
     actionButton("删除", "danger", () => runJobAction(job, "delete"));
     card.append(actions);
@@ -4367,7 +5662,16 @@
     }
     for (const [id, shared] of libraryJobs) {
       if ((!libraryFilterChar || shared.characterName === libraryFilterChar) && matchesQuery(shared)) {
-        entries.set(id, { ...entries.get(id), ...shared });
+        const local = entries.get(id);
+        entries.set(id, {
+          ...local,
+          ...shared,
+          input: local?.input || shared.input,
+          samplerSteps: shared.samplerSteps ?? local?.samplerSteps ?? null,
+          interpolate: typeof shared.interpolate === "boolean" ? shared.interpolate
+            : (typeof local?.interpolate === "boolean" ? local.interpolate : null),
+          workflowId: shared.workflowId || local?.workflowId || ""
+        });
       }
     }
     const running = Array.from(localJobs.values()).filter(active).length;
@@ -4381,8 +5685,9 @@
       }
     }
 
+    renderPendingSubmissions();
     const emptyEl = $("#empty");
-    emptyEl.hidden = entries.size > 0;
+    emptyEl.hidden = entries.size > 0 || pendingSubmissions.size > 0;
     if (!entries.size && libraryFilterChar && libraryHasMore) {
       emptyEl.textContent = "最近的视频里没有「" + libraryFilterChar + "」的，可以点下方继续找。";
     } else if (!entries.size && libraryQuery) {
@@ -4412,8 +5717,8 @@
     for (const job of sorted) {
       const label = allPresets.find((item) => item.name === job.preset)?.label;
       const hasNextSegment = job.status === "done" && job.hasVideo && Boolean(nextSeriesSegment(job, drafts));
-      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, findUpscalePreset()?.name,
-        batchMode, batchDeleting, hasNextSegment]);
+      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, currentAccountScope(),
+        Boolean(status?.cardConfigured), findUpscalePreset()?.name, batchMode, batchDeleting, hasNextSegment]);
       let item = rendered.get(job.id);
       if (!item || item.key !== key) {
         const node = jobCard(job, hasNextSegment);
@@ -4768,12 +6073,13 @@
       if (isSiteLocked()) return;
       if (kind === "msg") {
         const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(target);
-        populateComposer(context?.text || "", refs.length || !avatar ? refs : [{ ...avatar }], "", button, {
+        populateComposer(context?.text || "", refs, "", button, {
           context,
           anchorIndex,
           selectAnchor: true,
           avatar,
-          userAvatar
+          userAvatar,
+          fallbackAvatar: true
         });
       } else {
         const image = target.querySelector("img");
@@ -4812,12 +6118,12 @@
       event.stopPropagation();
       if (isSiteLocked()) return;
       const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(card);
-      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
-      populateComposer(promptText, autoRefs, "", openBtn, {
+      populateComposer(promptText, refs, "", openBtn, {
         context,
         anchorIndex,
         avatar,
-        userAvatar
+        userAvatar,
+        fallbackAvatar: true
       });
       showNotice("已填入提示词和参考图，确认后点「生成视频」。");
     });
@@ -4981,13 +6287,13 @@
       const { text, anchorEl } = snapshot;
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
       const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(anchorEl);
-      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
-      populateComposer(text, autoRefs, "", anchorEl, {
+      populateComposer(text, refs, "", anchorEl, {
         context,
         anchorIndex,
         avatar,
         userAvatar,
-        excerpt: text
+        excerpt: text,
+        fallbackAvatar: true
       });
       showNotice("已选中这段文字，点「AI 生成提示词」继续。");
     });
@@ -5114,6 +6420,7 @@
   loadPrefs();
   loadCachedPresets();
   loadHistory();
+  loadPendingSubmissions();
   renderComposer();
   renderLibrary();
   pendingGalleryHandoff = parseGalleryHandoff();

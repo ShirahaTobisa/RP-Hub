@@ -1,20 +1,17 @@
 // H3 视频：把聊天里的一段内容做成短视频（15 秒、30 秒，或分段接成更长的），成片存在站点自己的云端。
 // 页面做不了的事由测试版外壳的 /__h3 接口做（src/server/videos/）：调视频服务、把成片存进 R2。
-// 改编自 houssetkrier-collab/rp（CC BY-NC 4.0）的 page/h3-video.js 和 page/adapter/rp-hub-v2.js，上游提交 8969028e。
+// 改编自 houssetkrier-collab/rp（CC BY-NC 4.0）的 page/h3-video.js 和 page/adapter/rp-hub-v2.js，上游提交 cfd741c（服务端那一半还停在 8969028e，见 src/server/videos/head.js）。
 // 这个目录里 head.js、tail.js 是我们写的；upstream.js 由 scripts/h3-video/port.mjs 从上游文件加补丁生成，要改它就改补丁再重新生成。
 RPHubSDK.register({
     id: 'h3-video',
     name: 'H3 视频',
-    version: '1.0.0',
+    version: '1.1.0',
     requiresApi: 11,
     async init(ctx) {
         // upstream.js 开头那几个读取函数（照搬上游适配器）读页面数据用的名字。
         const get = (name) => ctx.app.get(name);
         // 发给 AI 接口的请求内容要和上游一字不差，所以不往里加标记；这个插件发出的请求都走加载器的「自己的请求」，别的插件不会当成聊天请求去改。
         const fetch = (input, init) => ctx.requests.own(() => globalThis.fetch(input, init));
-        // 任务号是视频服务给的一串字母数字，比不出先后：新的排前面要看下单时间。
-        const validJobId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
-        const newestFirst = (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.id).localeCompare(String(a.id));
 
         // 上游把设置和记录直接写进 localStorage。这里换成插件自己的存储：随云同步走，卸载时清掉。
         // 大的几样（视频记录、分段提示词草稿、角色形象）放 ctx.data，启动时读进内存，之后照常同步读、后台写。

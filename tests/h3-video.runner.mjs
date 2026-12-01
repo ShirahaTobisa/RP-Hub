@@ -222,7 +222,7 @@ try {
     assert.equal(chatRequests.length, 2);
     assert.deepEqual([chatRequests[0].url, chatRequests[0].auth, chatRequests[0].body.model], ['https://chat.example/v1/chat/completions', 'Bearer chat-key', 'story-model']);
     assert.deepEqual(chatRequests[0].body.messages.map((message) => message.role), ['system', 'user'], 'another plugin\'s chat rewriting does not touch this request');
-    assert.ok(chatRequests[0].body.messages[0].content.startsWith('Universal Cinematic Live-Action Director Protocol for MiniMax H3.'));
+    assert.ok(chatRequests[0].body.messages[0].content.startsWith('Universal Cinematic Director Protocol aligned with official MiniMax H3 (H3-Context-IR).'));
     assert.equal(chatRequests[1].body.messages.at(-1).content, 'ONCHAT-MARK', 'an ordinary chat request is rewritten at the same moment');
     assert.ok(!('max_tokens' in chatRequests[0].body), 'no output cap is sent unless the user sets one');
     const asked = chatRequests[0].body.messages.at(-1).content;
@@ -352,6 +352,19 @@ try {
     await field('#parts-box').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(shots, 'phone-parts.png') });
     console.log('PASS a 60-second film is written part by part and each part can be used whole or in halves');
+
+    // 模板：8 套；「套用」把思路填进「只拍哪一幕」，「填入范例」把现成的提示词填进去（思路和范例正文是上游原样）。
+    await field('#recipe-box > summary').click();
+    assert.equal(await field('.recipe-card').count(), 8);
+    await field('[data-recipe-idea="action-physics-chain"]').click();
+    assert.match(await field('#focus-note').inputValue(), /^按起势、蓄力、出招轨迹/);
+    assert.equal(await field('#notice').textContent(), '已套用「打戏」，点「AI 生成提示词」继续。');
+    await field('[data-recipe-fill="official-ref2va-starter"]').click();
+    assert.match(await field('#prompt').inputValue(), /^subject_definitions:\n<Subject 1>: An adult East Asian woman/);
+    assert.equal(await field('#notice').textContent(), '已填入「官方范例（六段）」。');
+    await field('#recipe-box').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(shots, 'phone-recipes.png') });
+    console.log('PASS the eight templates fill in the idea or a ready-made prompt');
     await page.close();
 
     // 电脑宽度下截一张图，人工看版面。
