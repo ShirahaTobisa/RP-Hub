@@ -11,6 +11,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const marker = 'image###blue sky, white clouds, landscape###';
 const settings = { generator: 'ci-test', params: { steps: 28, scale: 6, cfg: 0, sampler: 'k_euler', noise_schedule: 'karras', resolution: '', negative: '' } };
 const providerRequests = [], imageRequests = [], stored = new Set(), pageErrors = [];
+let modelList = 'ok', finishModelRequest;
 
 try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
@@ -26,7 +27,12 @@ try {
         if (request.method() === 'PUT' || request.method() === 'POST') stored.add(key);
         return stored.has(key) ? route.fulfill({ contentType: 'image/png', body: PNG }) : route.fulfill({ status: 404, json: { error: 'missing' } });
     });
-    await page.route('https://img.example/**', (route) => {
+    await page.route('https://img.example/**', async (route) => {
+        if (new URL(route.request().url()).pathname.endsWith('/models')) {
+            if (modelList === 'blocked') return route.abort('failed');
+            if (modelList === 'slow') await new Promise(resolve => { finishModelRequest = resolve; });
+            return route.fulfill({ json: { data: modelList === 'empty' ? [] : [{ id: 'image-test' }] } });
+        }
         providerRequests.push({ url: route.request().url(), auth: route.request().headers().authorization, body: route.request().postDataJSON() });
         return route.fulfill({ json: { data: [{ b64_json: PNG.toString('base64') }] }, headers: { 'access-control-allow-origin': '*' } });
     });
@@ -121,8 +127,48 @@ try {
     await page.screenshot({ path: 'evidence/custom-image-panel.png' });
     console.log('PASS editing keeps the saved values and renames the generator');
 
+    await field('base').fill('https://img.example/v1');
+    await field('key').fill('img-key');
+    await field('model').fill('manual-image');
+    await panel.locator('[data-act="models"]').click();
+    await panel.locator('[data-model-list] button[aria-haspopup="listbox"]').click();
+    await page.getByRole('option', { name: 'image-test', exact: true }).click();
+    assert.equal(await field('model').inputValue(), 'image-test');
+    modelList = 'empty';
+    await panel.locator('[data-act="models"]').click();
+    await page.locator('.toast-item', { hasText: '服务没有提供模型列表，请手动填写' }).waitFor();
+    assert.equal(await field('model').inputValue(), 'image-test');
+    modelList = 'blocked';
+    await panel.locator('[data-act="models"]').click();
+    await page.locator('.toast-item', { hasText: '获取模型失败：无法连接生图服务' }).waitFor();
+    await field('model').fill('manual-after-failure');
+    assert.equal(await field('model').inputValue(), 'manual-after-failure');
+    modelList = 'slow';
+    const pendingModels = page.waitForRequest('https://img.example/v1/models');
+    await panel.locator('[data-act="models"]').click();
+    await pendingModels;
+    await field('base').fill('https://changed.example/v1');
+    finishModelRequest();
+    await page.waitForFunction(() => !document.querySelector('[data-act="models"]').disabled);
+    assert.equal(await panel.locator('[data-model-list]').isVisible(), false);
+    assert.equal(await field('model').inputValue(), 'manual-after-failure');
+    await page.route('https://gemini.example/v1beta/models?*', route => {
+        assert.equal(route.request().headers()['x-goog-api-key'], 'img-key');
+        return route.fulfill({ json: { models: [{ name: 'models/gemini-image-test' }] } });
+    });
+    await panel.locator('[data-field="format"] + div button[aria-haspopup="listbox"]').click();
+    await page.getByRole('option', { name: 'Gemini', exact: true }).click();
+    await field('base').fill('https://gemini.example/v1beta');
+    await panel.locator('[data-act="models"]').click();
+    await panel.locator('[data-model-list] button[aria-haspopup="listbox"]').click();
+    await page.getByRole('option', { name: 'gemini-image-test', exact: true }).click();
+    assert.equal(await field('model').inputValue(), 'gemini-image-test');
+    console.log('PASS OpenAI and Gemini models can be selected; empty and blocked lists preserve manual entry');
+
     // 生图设置页：两个服务都在下拉框里；选着 OpenAI 的服务时，步数下面提示参数无效。
+    await panel.locator('[data-model-list] button[aria-haspopup="listbox"]').click();
     await page.keyboard.press('Escape');
+    await page.getByRole('option', { name: 'gemini-image-test', exact: true }).waitFor({ state: 'detached' });
     await page.evaluate(() => {
         const a = document.querySelector('#app').__vue_app__;
         (a._instance?.proxy || a._container._vnode.component.proxy).currentView = 'settings';
