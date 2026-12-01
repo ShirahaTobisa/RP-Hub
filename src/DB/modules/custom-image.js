@@ -1,4 +1,3 @@
-// 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 // 自定义生图：自己添加生图服务（OpenAI 图片接口、Gemini、NovelAI 官方接口），加到「设置」→「生图设置」→「生图接口」的下拉框里。
 // 在浏览器里直接请求服务（三家都允许网页直接调用），出的图交给外壳上传存进 R2，存放位置和直链生图相同。
 // 外壳给的是 NovelAI 那套参数（tag 提示词、artist 画风串、size 竖图/2K竖图…、步数、采样器、负面词、种子）：
@@ -24,6 +23,11 @@
     const GEMINI_RATIOS = { portrait: '2:3', landscape: '3:2', square: '1:1' };
     const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
     const promptOf = (service, params) => [params.tag, service.extra].map((text) => String(text || '').trim()).filter(Boolean).join(', ');
+    const serviceRoot = (format, base) => {
+        const root = (base || FORMATS[format].base).replace(/\/+$/, '');
+        if (format === 'gemini') return root.replace(/\/v1(beta)?$/i, '');
+        return /\/v\d+$/i.test(root) ? root : `${root}/v1`;
+    };
 
     // 请求生图服务。连不上（地址写错、服务不允许网页调用）和服务报错，都换成一句看得懂的原因。
     async function send(url, init) {
@@ -78,8 +82,7 @@
 
     const GENERATORS = {
         async openai(service, params) {
-            const root = service.base || FORMATS.openai.base;
-            const response = await send(`${/\/v\d+$/i.test(root) ? root : `${root}/v1`}/images/generations`, {
+            const response = await send(`${serviceRoot('openai', service.base)}/images/generations`, {
                 method: 'POST',
                 headers: { authorization: `Bearer ${service.key}`, 'content-type': 'application/json' },
                 body: JSON.stringify({ model: service.model, prompt: promptOf(service, params), n: 1, size: OPENAI_SIZES[shapeOf(params.size)] })
@@ -91,7 +94,7 @@
             throw new Error('生图服务没有返回图片');
         },
         async gemini(service, params) {
-            const root = (service.base || FORMATS.gemini.base).replace(/\/v1(beta)?$/i, '');
+            const root = serviceRoot('gemini', service.base);
             const model = service.model.replace(/^models\//, '');
             const response = await send(`${root}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
                 method: 'POST',
@@ -166,13 +169,8 @@
             services.forEach((service) => register(service));
 
             function openPanel() {
-                let cleanup = () => {};
-                window.RPHubUI.openModal({
+                ctx.ui.openPanel({
                     title: '自定义生图',
-                    attributes: { 'data-rph-workshop-panel': '' },
-                    bodyAttributes: { 'data-rph-workshop-panel-body': '' },
-                    closeAttributes: { 'data-rph-workshop-panel-close': '' },
-                    onClose: () => cleanup(),
                     render(body) {
                         let active = true;
                         let editing = null; // 正在编辑的服务 id；没有就是添加
@@ -232,6 +230,7 @@
                             for (const name of ['base', 'key']) field(name).oninput = clearModels;
                             follow();
                             select = styledSelect(field('format'));
+                            // 获取模型功能参考 MyRP v1.24.5（作者 chenyifeiai）。
                             body.querySelector('[data-act="models"]').onclick = async (event) => {
                                 const button = event.currentTarget;
                                 const format = field('format').value;
@@ -243,7 +242,7 @@
                                 const requested = signature();
                                 const isCurrent = () => active && button.isConnected && signature() === requested;
                                 const gemini = format === 'gemini';
-                                const root = gemini ? base.replace(/\/v1(beta)?$/i, '') : /\/v\d+$/i.test(base) ? base : `${base}/v1`;
+                                const root = serviceRoot(format, base);
                                 button.disabled = true;
                                 button.textContent = '获取中…';
                                 try {
@@ -304,7 +303,7 @@
                             };
                         };
                         draw();
-                        cleanup = () => { active = false; select.unmount(); modelSelect?.unmount(); };
+                        return () => { active = false; select.unmount(); modelSelect?.unmount(); };
                     }
                 });
             }

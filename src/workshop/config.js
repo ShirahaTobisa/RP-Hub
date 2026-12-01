@@ -253,6 +253,7 @@
             throw new TypeError('panel render must be a function');
         }
         closePanel();
+        let cleanup;
         const panel = window.RPHubUI.openModal({
             title: String(options.title || '').trim(),
             attributes: { 'data-rph-workshop-panel': '' },
@@ -262,8 +263,9 @@
                 if (state.panel !== panel) return;
                 state.panel = null;
                 state.managementBody = null;
+                if (typeof cleanup === 'function') cleanup();
             },
-            render: (body) => options.render(body)
+            render: (body) => { cleanup = options.render(body); }
         });
         state.panel = panel;
     }

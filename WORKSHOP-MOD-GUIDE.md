@@ -99,7 +99,7 @@ await ctx.persistence.track('import', async () => {
 
 - `toast(message, { kind })` 用页面自带的提示条显示消息。`kind` 可用 `info`、`success`、`warning`、`error`，不写时按 `error` 显示。
 - `addSidebarEntry({ label, onClick })` 登记插件入口。入口集中显示在「模块管理」面板顶部的“插件功能”里，不进导航菜单，插件再多导航也不会变长；点击时先关闭面板再调用 `onClick`。
-- `openPanel({ title, render(bodyEl) })` 打开弹窗。外观、进出场动画和深色模式都和页面原生弹窗一致；标题栏和关闭按钮由 loader 提供，点遮罩或按 Esc 也会关闭。同一时间只开一个插件面板。
+- `openPanel({ title, render(bodyEl) })` 打开弹窗。外观、进出场动画和深色模式都和页面原生弹窗一致；标题栏和关闭按钮由 loader 提供，点遮罩或按 Esc 也会关闭。同一时间只开一个插件面板。`render` 可以返回清理函数，面板关闭时调用。
 - `addComposerButton({ label, text, onClick })`（API 4）在输入框上方那排按钮（“快捷面板”所在行）加一个圆形按钮，
   `text` 取前两个字显示，`label` 作为提示文字。页面重新渲染丢掉按钮时 loader 会补回。
 - `addPage({ label, iconPaths, render })`（API 8）给完整的新功能用：导航菜单里多一个入口，点开像「设置」那样占满主区域；
