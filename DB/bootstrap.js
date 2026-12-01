@@ -3602,7 +3602,7 @@
 
     // 广场上的卡在本机导入（或上次原地更新）之后改过，而且本机还没有改过之后再导入的同名卡。
     function isOutdated(char, entry, chars) {
-        return Boolean(entry) && entry.updatedAt > Math.max(char.createdAt, entry.syncedAt || 0) + CARD_CLOCK_SLACK_MS
+        return Boolean(entry) && !(entry.ignoredId === entry.id && entry.ignoredAt === entry.updatedAt) && entry.updatedAt > Math.max(char.createdAt, entry.syncedAt || 0) + CARD_CLOCK_SLACK_MS
             && !chars.some((other) => other.name === char.name && other.createdAt > entry.updatedAt);
     }
 
@@ -3643,7 +3643,7 @@
     // 本站接口或广场暂时不可用时，之前查到的照旧显示，并报错给「检查更新」。
     async function queryCardUpdates(chars) {
         const state = readCardUpdates();
-        const cards = {};
+        const cards = { ...state.cards };
         let failed = false;
         try {
             for (let index = 0; index < chars.length; index += CARD_UPDATE_BATCH) {
@@ -3695,36 +3695,177 @@
         return next;
     }
 
-    // 和官方导入一样整理新卡，只换内容字段；角色卡编号不变，聊天记录、分支、记忆、生图记录都还在。
-    // 同名的界面模板沿用旧模板的编号、变化记录和各分支的数值，游戏进度不会清零。
-    async function updateCardInPlace(char, data, buffer) {
-        const cards = window.RPHubCardUtils, ui = window.RPHubUiTemplateUtils, config = window.RPHubConfig;
-        const imported = cards.parseImportedCharacterCard(data);
-        const oldTemplates = new Map((char.uiTemplates || []).map((template) => [template.name, template]));
-        const uiTemplates = imported.uiTemplates.map((template) => {
-            const next = ui.normalizeUiTemplate({ ...ui.sanitizeUiTemplateImportEntry(template), id: window.RPHubUtils.generateUUID(), scope: 'character' });
-            const old = oldTemplates.get(next.name);
-            oldTemplates.delete(next.name);
-            if (!old) return next;
+    // 分块更新和回退上一版功能参考 MyRP v1.24.5（作者 chenyifeiai）。
+    function pngImageBytes(url) {
+        const prefix = 'data:image/png;base64,';
+        if (typeof url !== 'string' || !url.startsWith(prefix)) return null;
+        try {
+            const bytes = Uint8Array.from(atob(url.slice(prefix.length)), (c) => c.charCodeAt(0));
+            if (![137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) return null;
+            const parts = [];
+            let offset = 8, ended = false;
+            while (offset + 12 <= bytes.length) {
+                const length = new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
+                const end = offset + length + 12;
+                if (end > bytes.length) return null;
+                const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+                if (!['tEXt', 'zTXt', 'iTXt'].includes(type)) parts.push(bytes.subarray(offset, end));
+                offset = end;
+                if (type === 'IEND') { ended = true; break; }
+            }
+            if (!ended || offset !== bytes.length) return null;
+            const result = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+            let cursor = 0;
+            for (const part of parts) { result.set(part, cursor); cursor += part.length; }
+            return result;
+        } catch (_) { return null; }
+    }
+
+    function sameCover(a, b) {
+        if (a === b) return true;
+        const first = pngImageBytes(a), second = pngImageBytes(b);
+        return Boolean(first && second && first.length === second.length && first.every((byte, i) => byte === second[i]));
+    }
+
+    function mergeTemplateRuntime(templates, current, byId = false) {
+        const oldTemplates = [...(current || [])];
+        return templates.map((next) => {
+            const index = oldTemplates.findIndex(template => byId ? template.id === next.id : template.name === next.name);
+            if (index < 0) return next;
+            const [old] = oldTemplates.splice(index, 1);
             const keep = (state) => withNewVariables(state, next.initialVariableState);
             return { ...next, id: old.id, variableState: keep(old.variableState), changeLog: old.changeLog,
                 runtimeByCharacter: Object.fromEntries(Object.entries(old.runtimeByCharacter || {}).map(([scope, runtime]) => (
                     [scope, { ...runtime, variableState: keep(runtime?.variableState) }]))) };
         });
-        Object.assign(char, {
-            name: imported.name, description: imported.description, first_mes: imported.first_mes,
-            personality: imported.personality, creator_notes: imported.creator_notes,
-            avatar: await cards.blobToDataUrl(new Blob([buffer], { type: 'image/png' })),
-            worldInfo: imported.worldInfoEntries.map((entry) => cards.normalizeWorldInfoEntry({ ...entry, scope: 'character' },
-                { systemNames: config.systemWorldInfoNames })).filter((entry) => entry.scope !== 'global'),
-            regexScripts: imported.regexScripts.map((script) => cards.normalizeImportedRegexScript({ ...script, scope: 'character' },
-                { fallbackScope: 'character', systemNames: config.systemRegexNames })).filter((script) => script.scope !== 'global'),
-            uiTemplates
-        });
+    }
+
+    const cloneCardValue = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+
+    async function updateCardInPlace(char, data, buffer, selected, fromForum) {
+        const cards = window.RPHubCardUtils, ui = window.RPHubUiTemplateUtils, config = window.RPHubConfig;
+        const imported = cards.parseImportedCharacterCard(data);
+        const changes = {};
+        if (selected.setting) Object.assign(changes, { name: imported.name, description: imported.description,
+            personality: imported.personality, creator_notes: imported.creator_notes });
+        if (selected.greeting) changes.first_mes = imported.first_mes;
+        if (selected.world) changes.worldInfo = imported.worldInfoEntries.map((entry) => cards.normalizeWorldInfoEntry({ ...entry, scope: 'character' },
+            { systemNames: config.systemWorldInfoNames })).filter((entry) => entry.scope !== 'global');
+        if (selected.regex) changes.regexScripts = imported.regexScripts.map((script) => cards.normalizeImportedRegexScript({ ...script, scope: 'character' },
+            { fallbackScope: 'character', systemNames: config.systemRegexNames })).filter((script) => script.scope !== 'global');
+        if (selected.templates) changes.uiTemplates = mergeTemplateRuntime(imported.uiTemplates.map((template) => (
+            ui.normalizeUiTemplate({ ...ui.sanitizeUiTemplateImportEntry(template), id: window.RPHubUtils.generateUUID(), scope: 'character' })
+        )), char.uiTemplates);
+        if (selected.cover && buffer) {
+            const avatar = await cards.blobToDataUrl(new Blob([buffer], { type: 'image/png' }));
+            if (!sameCover(char.avatar, avatar)) changes.avatar = avatar;
+        }
+        if (!Object.keys(changes).length) throw new Error('请选择更新内容');
+        await flushAppState();
+        const previous = Object.fromEntries(Object.keys(changes).map((key) => [key, cloneCardValue(char[key])]));
+        const backup = { fields: { ...previous } };
+        if (fromForum) backup.syncedAt = readCardUpdates().cards[char.uuid]?.syncedAt || 0;
+        const storage = window.RPHubStorage;
+        const oldBackup = await storage.getScopedStoredValue('card_backup', char.uuid);
+        await storage.setScopedStoredValue('card_backup', char.uuid, backup);
+        try {
+            Object.assign(char, changes);
+            await flushAppState();
+        } catch (error) {
+            Object.assign(char, previous);
+            try {
+                await flushAppState();
+                if (oldBackup === undefined) await storage.deleteScopedStoredValue('card_backup', char.uuid);
+                else await storage.setScopedStoredValue('card_backup', char.uuid, oldBackup);
+            } catch (_) { /* 保存失败时保留备份 */ }
+            throw error;
+        }
+        if (fromForum) {
+            const state = readCardUpdates();
+            if (state.cards[char.uuid]) state.cards[char.uuid].syncedAt = Date.now();
+            saveCardUpdates(state);
+        }
+    }
+
+    async function rollbackCard(char) {
+        const storage = window.RPHubStorage;
+        const backup = await storage.getScopedStoredValue('card_backup', char.uuid);
+        if (!backup) throw new Error('暂无上一版');
+        if (!await window.RPHubUI.confirm({ title: '回退上一版', message: `将「${char.name}」回退到上一版。`, confirmText: '回退' })) return;
+        await flushAppState();
+        const previous = Object.fromEntries(Object.keys(backup.fields).map((key) => [key, cloneCardValue(char[key])]));
+        const changes = { ...backup.fields };
+        if (changes.uiTemplates) changes.uiTemplates = mergeTemplateRuntime(changes.uiTemplates, char.uiTemplates, true);
+        try {
+            Object.assign(char, changes);
+            await flushAppState();
+        } catch (error) {
+            Object.assign(char, previous);
+            await flushAppState().catch(() => {});
+            throw error;
+        }
+        await storage.deleteScopedStoredValue('card_backup', char.uuid);
         const state = readCardUpdates();
-        if (state.cards[char.uuid]) state.cards[char.uuid].syncedAt = Date.now();
-        saveCardUpdates(state);
-        await flushAppState().catch(() => { /* 正在生成回复时存不了，官方一秒后会自己存 */ });
+        if (Object.hasOwn(backup, 'syncedAt') && state.cards[char.uuid]) {
+            state.cards[char.uuid].syncedAt = backup.syncedAt;
+            saveCardUpdates(state);
+        }
+        window.RPHubUI.toast('已回退上一版', { kind: 'success' });
+        decorateCharactersView();
+    }
+
+    function chooseCardParts() {
+        return new Promise((resolve) => {
+            let selected = null;
+            window.RPHubUI.openModal({ title: '更新角色卡', size: 'sm', onClose: () => resolve(selected), render(body, modal) {
+                const options = [['setting', '设定'], ['world', '世界书'], ['regex', '正则'],
+                    ['templates', '状态栏'], ['cover', '封面'], ['greeting', '开场白']];
+                for (const [key, label] of options) {
+                    const row = document.createElement('label'); row.className = 'rph-ui-check rph-ui-field';
+                    const input = document.createElement('input');
+                    input.type = 'checkbox'; input.checked = true; input.dataset.cardPart = key;
+                    row.append(input, document.createTextNode(label)); body.appendChild(row);
+                }
+                const actions = document.createElement('div'); actions.className = 'rph-ui-actions';
+                const cancel = actionButton('取消', 'secondary', () => modal.close());
+                const accept = actionButton('更新', 'primary', () => {
+                    const inputs = [...body.querySelectorAll('[data-card-part]')];
+                    if (!inputs.some((input) => input.checked)) return window.RPHubUI.toast('请选择更新内容');
+                    selected = Object.fromEntries(inputs.map((input) => [input.dataset.cardPart, input.checked]));
+                    modal.close();
+                });
+                actions.append(cancel, accept); body.appendChild(actions);
+            } });
+        });
+    }
+
+    async function updateFromFile(char, file) {
+        const bytes = await file.arrayBuffer(), header = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 8));
+        const png = header.length === 8 && header.every((byte, i) => byte === [137, 80, 78, 71, 13, 10, 26, 10][i]);
+        const data = png ? window.RPHubCardUtils.parsePngCharacterData(bytes).data : JSON.parse(new TextDecoder().decode(bytes));
+        const name = (data?.data || data)?.name || (data?.data || data)?.char_name;
+        if (typeof name !== 'string' || !name.trim()) throw new Error('文件中没有角色卡数据');
+        const selected = await chooseCardParts();
+        if (!selected) return;
+        await updateCardInPlace(char, data, png ? bytes : null, selected, false);
+        window.RPHubUI.toast(`已更新「${char.name}」`, { kind: 'success' });
+        decorateCharactersView();
+    }
+
+    function cardLocalActions(body, char) {
+        const actions = document.createElement('div'); actions.className = 'rph-ui-actions';
+        const file = document.createElement('input'); file.type = 'file'; file.accept = '.png,.json,application/json,image/png'; file.hidden = true;
+        const showError = (error) => window.RPHubUI.toast(`操作失败：${error?.message || '请重试'}`, { kind: 'error' });
+        const local = actionButton('本地更新', 'secondary', () => file.click());
+        const rollback = actionButton('回退上一版', 'secondary', () => rollbackCard(char).then(refreshBackup).catch(showError));
+        rollback.disabled = true;
+        const refreshBackup = () => window.RPHubStorage.getScopedStoredValue('card_backup', char.uuid).then((backup) => { rollback.disabled = !backup; });
+        file.addEventListener('change', () => {
+            const selected = file.files[0]; file.value = '';
+            if (selected) updateFromFile(char, selected).then(refreshBackup).catch(showError);
+        });
+        refreshBackup().catch(showError);
+        actions.append(local, rollback, file); body.appendChild(actions);
     }
 
     // 从「更新」打开的广场里导入同名的卡：不新建角色卡，原地更新；别的导入照旧交给官方。
@@ -3740,13 +3881,18 @@
         const char = getVueProxy()?.characters?.find((item) => item.uuid === target.uuid);
         if (!char || String((data?.data || data)?.name || '').trim() !== target.name) return;
         event.stopImmediatePropagation();
-        pendingCardUpdate = null;
         const reply = (result) => event.source.postMessage({ type: 'RPHUB_IMPORT_RESULT', requestId, ...result }, event.origin);
-        updateCardInPlace(char, data, buffer).then(() => {
+        if (target.busy) return reply({ error: '正在更新，请稍后重试' });
+        target.busy = true;
+        chooseCardParts().then((selected) => {
+            if (!selected) throw new Error('已取消更新');
+            return updateCardInPlace(char, data, buffer, selected, true);
+        }).then(() => {
+            if (pendingCardUpdate === target) pendingCardUpdate = null;
             reply({ name: char.name });
             window.RPHubUI.toast(`已更新「${char.name}」`, { kind: 'success' });
             decorateCharactersView();
-        }, (error) => reply({ error: `更新失败：${error?.message || '请重试'}` }));
+        }, (error) => reply({ error: `更新失败：${error?.message || '请重试'}` })).finally(() => { target.busy = false; });
     }, true);
 
     function formatDay(time) {
@@ -3787,14 +3933,35 @@
     }
 
     // 右上角的「检查更新」：先查一次全部，再列出有新版本的卡；查不成时也列出之前查到的。
+    function ignoreCardUpdate(char) {
+        const state = readCardUpdates(), entry = state.cards[char.uuid];
+        if (entry) { entry.ignoredId = entry.id; entry.ignoredAt = entry.updatedAt; saveCardUpdates(state); }
+        decorateCharactersView();
+    }
+
     function openCardUpdates() {
         openCheckModal('角色卡更新', async (body, note, modal) => {
             const error = await checkCardUpdates(true).then(() => null, (failure) => failure);
-            const items = outdatedCards();
-            if (error || !items.length) note.textContent = error ? `检查失败：${error.message}` : '已是最新版本';
-            else note.remove();
-            if (items.length) body.appendChild(updateList(items.map(({ char, id, updatedAt }) => [char.name, `万相广场 ${formatDay(updatedAt)}更新`,
-                actionButton('更新', 'primary', () => { modal.close(); openCardUpdate(char, id); })])));
+            const filter = document.createElement('label'); filter.className = 'rph-ui-check rph-ui-field';
+            const onlyUpdates = document.createElement('input'); onlyUpdates.type = 'checkbox'; onlyUpdates.checked = true;
+            filter.append(onlyUpdates, document.createTextNode('只看有更新的卡'));
+            const list = document.createElement('div');
+            const show = () => {
+                const outdated = new Map(outdatedCards().map((item) => [item.char.uuid, item]));
+                const chars = getVueProxy()?.characters || [];
+                const items = onlyUpdates.checked ? chars.filter((char) => outdated.has(char.uuid)) : chars;
+                note.textContent = error ? `检查失败：${error.message}` : outdated.size ? '' : '已是最新版本';
+                list.replaceChildren(updateList(items.map((char) => {
+                    const entry = outdated.get(char.uuid);
+                    const buttons = document.createElement('div'); buttons.className = 'rph-ui-row-actions';
+                    if (entry) buttons.append(actionButton('更新', 'primary', () => { modal.close(); openCardUpdate(char, entry.id); }),
+                        actionButton('忽略', 'secondary', () => { ignoreCardUpdate(char); show(); }));
+                    else buttons.append(actionButton('管理', 'secondary', () => { modal.close(); openCardCheck(char.uuid); }));
+                    return [char.name, entry ? `万相广场 ${formatDay(entry.updatedAt)}更新` : '暂无更新', buttons];
+                })));
+            };
+            onlyUpdates.addEventListener('change', show);
+            body.append(filter, list); show();
         });
     }
 
@@ -3803,6 +3970,11 @@
     function openCardCheck(uuid) {
         const find = () => (getVueProxy()?.characters || []).find((item) => item.uuid === uuid);
         openCheckModal('检查更新', async (body, note, modal) => {
+            const target = find();
+            if (!target) return modal.close();
+            cardLocalActions(body, target);
+            const results = document.createElement('div'); body.appendChild(results);
+            if (!isForumDownload(target)) { note.textContent = '暂无万相广场更新'; return; }
             await cardCheck?.catch(() => { /* 等自动检查查完，免得它把这里选的覆盖掉 */ });
             const [found] = await searchForumCards([find()]);
             if (!Array.isArray(found)) throw new Error('万相广场暂时不可用');
@@ -3818,15 +3990,20 @@
                 note.textContent = !found.length ? `万相广场上没有找到「${char.name}」`
                     : !match ? '请选择万相广场上对应的卡'
                         : outdated ? `「${char.name}」有新版本` : `「${char.name}」已是最新版本`;
-                body.replaceChildren(note);
+                results.replaceChildren();
                 const rows = found.length > 1 || !match || outdated ? found : [];
-                if (rows.length) body.appendChild(updateList(rows.map((card) => [`${formatDay(card.createdAt)}上传`, `${formatDay(card.updatedAt)}更新`,
+                if (rows.length) results.appendChild(updateList(rows.map((card) => [`${formatDay(card.createdAt)}上传`, `${formatDay(card.updatedAt)}更新`,
                     card !== match ? actionButton('选择', 'secondary', () => {
                         const next = readCardUpdates();
-                        next.cards[uuid] = { id: card.id, updatedAt: card.updatedAt };
+                        next.cards[uuid] = { ...next.cards[uuid], id: card.id, updatedAt: card.updatedAt };
                         saveCardUpdates(next);
                         show();
-                    }) : outdated ? actionButton('更新', 'primary', () => { modal.close(); openCardUpdate(char, card.id); }) : '当前'])));
+                    }) : outdated ? (() => {
+                        const actions = document.createElement('div'); actions.className = 'rph-ui-row-actions';
+                        actions.append(actionButton('更新', 'primary', () => { modal.close(); openCardUpdate(char, card.id); }),
+                            actionButton('忽略', 'secondary', () => { ignoreCardUpdate(char); show(); }));
+                        return actions;
+                    })() : '当前'])));
                 decorateCharactersView();
             };
             show();
@@ -3886,7 +4063,6 @@
             const char = uuid && chars.find((item) => item.uuid === uuid);
             if (!char) continue;
             seenCardActions.add(actions);
-            if (!isForumDownload(char)) continue;
             const button = document.createElement('button');
             button.type = 'button';
             button.className = actions.firstElementChild.className;

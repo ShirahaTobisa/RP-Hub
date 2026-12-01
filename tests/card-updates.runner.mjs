@@ -67,6 +67,7 @@ try {
         await fixture.write(db, [
             ['rp_hub_character_index', { order: cards.map((card) => card.uuid) }], ...cards.map((card) => ['rp_hub_character_' + card.uuid, card]),
             ['rp_hub_chat_xi', [{ id: 'm1', role: 'assistant', name: '夕', content: '你好' }, { id: 'm2', role: 'user', content: '继续画' }]],
+            ['rp_hub_branches_xi', { branches: [{ id: 'branch-1', name: '分支' }] }],
             ['rp_hub_settings', { autoFetchModels: false, stream: false }],
             ['rp_hub_user', user], ['rp_hub_user_profiles', [user]], ['rp_hub_active_profile_id', user.uuid], ['rp_hub_last_active_char', 0]
         ]);
@@ -118,14 +119,27 @@ try {
 
     // 在广场里点「导入」：广场把卡片 PNG 发给 RPH，等它回导入结果。
     const plazaImport = async (requestId) => {
-        const frame = page.frames().find((item) => item.url().startsWith('https://rphforum.zeabur.app/card/a1'));
+        const matches = item => item.url().startsWith('https://rphforum.zeabur.app/card/a1');
+        const frame = page.frames().find(matches) || await page.waitForEvent('framenavigated', { predicate: matches });
+        await frame.waitForLoadState('domcontentloaded');
         return frame.evaluate(({ requestId, bytes }) => new Promise((resolve) => {
             window.addEventListener('message', (event) => { if (event.data?.requestId === requestId) resolve(event.data); });
             const buffer = new Uint8Array(bytes).buffer;
             window.parent.postMessage({ type: 'RPH_FORUM_IMPORT_CARD', requestId, buffer }, '*', [buffer]);
         }), { requestId, bytes: [...newVersion] });
     };
-    assert.deepEqual(await plazaImport('update-1'), { type: 'RPHUB_IMPORT_RESULT', requestId: 'update-1', name: '夕' });
+    const cancelledImport = plazaImport('update-cancelled');
+    const choose = page.getByRole('dialog', { name: '更新角色卡' });
+    await choose.waitFor();
+    await choose.getByRole('button', { name: '取消', exact: true }).click();
+    assert.match((await cancelledImport).error, /已取消更新/);
+    await choose.waitFor({ state: 'detached' });
+    const firstImport = plazaImport('update-1');
+    await choose.waitFor();
+    assert.equal(await choose.locator('[data-card-part]:checked').count(), 6);
+    await choose.locator('[data-card-part="greeting"]').uncheck();
+    await choose.getByRole('button', { name: '更新', exact: true }).click();
+    assert.deepEqual(await firstImport, { type: 'RPHUB_IMPORT_RESULT', requestId: 'update-1', name: '夕' });
     const updated = await app(`const char = proxy.characters.find((item) => item.uuid === 'xi');
         return { count: proxy.characters.length, current: proxy.currentCharacter?.uuid, chat: proxy.chatHistory?.length,
             description: char.description, first: char.first_mes, avatar: char.avatar === arg,
@@ -134,8 +148,9 @@ try {
     dataUrl(newVersion));
     // 被更新的是正在聊的那张卡：还是当前卡，聊天还在页面上；状态栏数值接着用，作者新加的魔力、药用作者给的初始值。
     const newState = { hp: 37, mp: 50, 背包: { 剑: 1, 药: 3 } };
-    assert.deepEqual(updated, { count: 6, current: 'xi', chat: 2, description: '夕的新简介', first: '新的开场白', avatar: true, world: ['新世界书'], regex: ['新正则'],
+    assert.deepEqual(updated, { count: 6, current: 'xi', chat: 2, description: '夕的新简介', first: '你好', avatar: false, world: ['新世界书'], regex: ['新正则'],
         templates: [{ id: 'tpl-old', html: '<div>体力 {{hp}} 魔力 {{mp}}</div>', state: newState, saved: newState }] });
+    assert.equal(await page.evaluate(async () => 'avatar' in (await window.RPHubStorage.getScopedStoredValue('card_backup', 'xi')).fields), false, 'unchanged image is not duplicated in the backup');
     await initializeFixture(page);
     const stored = await page.evaluate(async () => {
         const db = await fixture.db();
@@ -148,6 +163,58 @@ try {
     assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('rp_hub_card_updates_v1')).cards.xi.syncedAt > 0));
     console.log('PASS importing from the update replaces the card in place: same card, new content, the status bar keeps its values and gains the new ones');
 
+    await app('proxy.currentView = arg', 'characters');
+    await app('proxy.characterGridView = true');
+    const xiCard = page.locator('.char-grid-item:visible').filter({ has: page.locator('h3', { hasText: /^夕$/ }) }).first();
+    await xiCard.locator('[data-rph-card-check]').click();
+    const localPanel = page.getByRole('dialog', { name: '检查更新' });
+    const confirmRollback = async () => {
+        await localPanel.getByRole('button', { name: '回退上一版' }).click();
+        const dialog = page.getByRole('dialog', { name: '回退上一版' });
+        await dialog.getByRole('button', { name: '回退', exact: true }).click();
+        await dialog.waitFor({ state: 'detached' });
+        await page.locator('.toast-item', { hasText: '已回退上一版' }).waitFor();
+    };
+    await confirmRollback();
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rp_hub_card_updates_v1')).cards.xi.syncedAt), 0);
+    await updates(1).waitFor();
+    await localPanel.locator('input[type=file]').setInputFiles({ name: 'card.png', mimeType: 'image/png', buffer: newVersion });
+    await choose.waitFor();
+    await choose.locator('[data-card-part="greeting"]').uncheck();
+    await choose.getByRole('button', { name: '更新', exact: true }).click();
+    await choose.waitFor({ state: 'detached' });
+    await page.evaluate(() => globalThis.RPH_R2_FLUSH_PERSISTENCE());
+    await localPanel.locator('input[type=file]').setInputFiles({ name: 'wrong.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+    await page.locator('.toast-item', { hasText: '文件中没有角色卡数据' }).waitFor();
+    assert.equal(await app("return proxy.characters.find(c => c.uuid === 'xi').description"), '夕的新简介');
+    await localPanel.locator('input[type=file]').setInputFiles({ name: 'card.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ name: '夕', description: '本地简介', first_mes: '本地开场', extensions: { rp_hub_ui_templates: [{ name: '状态栏', htmlTemplate: '本地 {{hp}}', initialVariableState: { hp: 100, mp: 50 } }] } })) });
+    await choose.waitFor();
+    await choose.getByRole('button', { name: '更新', exact: true }).click();
+    await page.waitForFunction(() => {
+        const app = document.querySelector('#app').__vue_app__;
+        return (app._instance?.proxy || app._container._vnode.component.proxy).characters.find(c => c.uuid === 'xi').description === '本地简介';
+    });
+    await page.evaluate(() => globalThis.RPH_R2_FLUSH_PERSISTENCE());
+    await load(6);
+    await app('proxy.currentView = arg', 'characters');
+    await app('proxy.characterGridView = true');
+    await page.locator('.char-grid-item:visible').filter({ has: page.locator('h3', { hasText: /^夕$/ }) }).first().locator('[data-rph-card-check]').click();
+    await app("const t = proxy.characters.find(c => c.uuid === 'xi').uiTemplates[0]; t.variableState.hp = 23; t.runtimeByCharacter.xi.variableState.hp = 23;");
+    await confirmRollback();
+    await page.waitForFunction(() => {
+        const app = document.querySelector('#app').__vue_app__;
+        return (app._instance?.proxy || app._container._vnode.component.proxy).characters.find(c => c.uuid === 'xi').description === '夕的新简介';
+    });
+    assert.deepEqual(await app(`const c = proxy.characters.find((item) => item.uuid === 'xi'); return { first: c.first_mes, state: c.uiTemplates[0].variableState, chat: proxy.chatHistory.map((m) => m.content) };`),
+        { first: '你好', state: { ...newState, hp: 23 }, chat: ['你好', '继续画'] });
+    assert.deepEqual(await page.evaluate(() => window.RPHubStorage.getScopedStoredValue('branches', 'xi')), { branches: [{ id: 'branch-1', name: '分支' }] });
+    await closeList();
+    await app('proxy.currentView = arg', 'square');
+    await app('proxy.squareUrl = arg', 'https://rphforum.zeabur.app/card/a1?t=local-test');
+    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/a1?t='));
+    console.log('PASS selected local update survives reload and rollback preserves chat, branches and status values');
+
+    const checksBeforeSecondImport = asked.length;
     assert.equal((await plazaImport('import-2')).name, '夕');
     await page.waitForFunction(() => {
         const app = document.querySelector('#app').__vue_app__;
@@ -156,7 +223,7 @@ try {
     await app('proxy.currentView = arg', 'characters');
     await checkButton.waitFor({ timeout: 15000 });
     await page.waitForTimeout(1000);
-    assert.equal(asked.length, 2, 'besides opening the list, the plaza is checked at most once a day');
+    assert.equal(asked.length, checksBeforeSecondImport, 'besides manual checks, the plaza is checked at most once a day');
     assert.equal(await checkButton.textContent(), '', 'nothing left to update; the button stays for checking by hand');
     console.log('PASS only that one import is taken over; importing again adds a new card as before');
 
@@ -170,7 +237,7 @@ try {
     failing = false;
     await checkButton.click();
     await note.filter({ hasText: '已是最新版本' }).waitFor({ timeout: 15000 });
-    assert.equal(asked.length, 6, 'each check by hand asks at once: six plaza downloads in two batches');
+    assert.equal(asked.length, checksBeforeSecondImport + 4, 'each check by hand asks at once: six plaza downloads in two batches');
     await closeList();
     console.log('PASS checking by hand asks the plaza at once and says when it cannot be reached');
 
@@ -191,18 +258,29 @@ try {
     await rows.nth(1).waitFor();
     assert.deepEqual(await rows.locator('.rph-ui-row-main > div:first-child').allTextContents(), ['夕', '夕']);
     assert.match(await rows.first().locator('.rph-ui-muted').textContent(), /^万相广场 \d+月\d+日更新$/);
+    await page.getByText('只看有更新的卡').locator('input').uncheck();
+    assert.equal(await rows.count(), 7, 'the list can also show all cards');
+    await page.getByText('只看有更新的卡').locator('input').check();
+    await rows.first().getByRole('button', { name: '忽略' }).click();
+    assert.equal(await rows.count(), 1, 'the ignored version is hidden');
+    await closeList();
+    forum['夕'][1].updatedAt += 24 * 60 * 60 * 1000;
+    await updates(1).click();
+    await rows.nth(1).waitFor();
+    assert.equal(await rows.count(), 2, 'a later version is shown again');
     console.log('PASS a card linked once keeps its plaza card when a same-name card appears, and shows the next update after an in-place update');
     await closeList();
 
-    // 卡片上的「检查更新」只查这一张：翻牌时正对着的卡有，网格里每张广场下载的卡都有，自己导入的卡没有。
+    // 卡片上的入口只检查这一张；本地卡也可导入更新文件和回退。
+    await app('proxy.characterGridView = false');
     await page.locator('.character-deck__item.is-focused [data-rph-card-check]').waitFor({ timeout: 15000 });
     await app('proxy.characterGridView = true');
     // 翻牌那组卡片只是藏起来了还在页面上，只找网格里看得见的。
     const card = (name, index = 0) => page.locator('.char-grid-item:visible').filter({ has: page.locator('h3', { hasText: new RegExp(`^${name}$`) }) }).nth(index);
     const checkCard = (name, index) => card(name, index).locator('[data-rph-card-check]');
     await checkCard('令').waitFor({ timeout: 15000 });
-    assert.equal(await page.locator('.char-grid-item:visible [data-rph-card-check]').count(), 6, 'every plaza download has one');
-    assert.equal(await checkCard('年').count(), 0);
+    assert.equal(await page.locator('.char-grid-item:visible [data-rph-card-check]').count(), 7, 'local cards also have an update entry');
+    assert.equal(await checkCard('年').count(), 1);
     // 「令」在广场上有两张同名卡、认不出：列出来（新上传的在前）让人选，选过的记住，有新版本就能更新。
     const asking = asked.length;
     await checkCard('令').click();
@@ -234,7 +312,10 @@ try {
     assert.equal(await rows.count(), 2, 'the other same-name plaza card is offered too');
     await rows.nth(1).getByRole('button', { name: '更新' }).click();
     await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/a1?t='), null, { timeout: 15000 });
-    assert.equal((await plazaImport('update-copy')).name, '夕');
+    const copyImport = plazaImport('update-copy');
+    await choose.waitFor();
+    await choose.getByRole('button', { name: '更新', exact: true }).click();
+    assert.equal((await copyImport).name, '夕');
     const synced = await page.evaluate(() => JSON.parse(localStorage.getItem('rp_hub_card_updates_v1')).cards);
     assert.ok(synced[copy].syncedAt > 0 && synced.xi.syncedAt === xiSynced, 'the copy that was clicked is the one updated');
     assert.equal(await app('return proxy.characters.length'), 7);
