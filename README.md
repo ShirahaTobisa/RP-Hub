@@ -72,6 +72,7 @@ npm run build
 | --- | --- |
 | [input-protection.js](DB/modules/input-protection.js) | 发送内容保护：手动开启后，在本轮用户原话中插入不可见分隔符，保留聊天记录和世界书原文 |
 | [image-presence.js](DB/modules/image-presence.js) | 生图主角出镜：在生图设置中选择自然出镜、遮脸背影或第一视角 |
+| [local-jquery.js](DB/modules/local-jquery.js) | 本地 jQuery：状态栏和角色卡界面共用插件内置的 jQuery 3.7.1，免去这项外网加载 |
 | [library-tools.js](DB/modules/library-tools.js) | 世界书、预设、正则搜索；设置页的个人、接口、数据、全部页签 |
 | [story-director.js](DB/modules/story-director.js) | 按角色与分支保存草稿；场景备忘与插入深度；下一轮导演小纸条；长按发送切换叙事节奏 |
 | [reading-tools.js](DB/modules/reading-tools.js) | 当前分支完整聊天搜索、展开旧楼层并定位；文字和整楼收藏；返回聊天滚底、图片预览与保存、前台游玩时长 |

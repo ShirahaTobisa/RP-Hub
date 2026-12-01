@@ -91,6 +91,9 @@
   "DB/modules/library-tools.js": [
     "src/DB/modules/library-tools.js"
   ],
+  "DB/modules/local-jquery.js": [
+    "src/DB/modules/local-jquery.js"
+  ],
   "DB/modules/nai2api-web.js": [
     "src/DB/modules/nai2api-web.js"
   ],
