@@ -36,10 +36,12 @@ try {
     const count = () => page.locator('[data-reply-version-count]');
     const waitCount = text => page.waitForFunction(text => document.querySelector('[data-reply-version-count]')?.textContent.trim() === text, text, { timeout: 45000 });
     const read = () => page.evaluate(() => ({ content: vm().chatHistory.at(-1)?.content, hp: vm().currentUiTemplates[0]?.variableState.hp, count: vm().chatHistory.length }));
-    const stored = () => page.evaluate(() => replyVersionsTestCtx.data.get('scope:' + JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id])));
+    const stored = () => page.evaluate(() => replyVersionsTestCtx.data.get('message:' + JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id]) + ':' + vm().chatHistory.findLast(message => message.role === 'assistant')?.id));
     const regenerate = async expected => {
+        const previousId = await page.evaluate(() => vm().chatHistory.at(-1).id);
         await page.evaluate(() => vm().regenerateMessage(vm().chatHistory.length - 1));
         await page.getByRole('button', { name: '确认', exact: true }).click();
+        await page.waitForFunction(id => vm().chatHistory.at(-1)?.role === 'assistant' && vm().chatHistory.at(-1)?.id !== id, previousId);
         await waitCount(expected);
         await page.waitForFunction(() => !vm().isConversationBusy);
         await page.waitForFunction(() => !document.querySelector('[aria-label="上一版"]')?.disabled);
@@ -68,6 +70,31 @@ try {
     await page.screenshot({ path: new URL('../evidence/reply-versions/mobile.png', import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:)/, ''), animations: 'disabled' });
     console.log('PASS cancelling writes nothing; confirmed regeneration keeps the old reply and both versions restore their own variables');
 
+    const earlierId = await page.evaluate(() => vm().chatHistory.at(-1).id);
+    await page.evaluate(async () => { vm().userInput = '接着往前走'; await vm().sendMessage(); });
+    await waitCount('1 / 1');
+    await regenerate('2 / 2');
+    const laterId = await page.evaluate(() => vm().chatHistory.at(-1).id);
+    const messageData = id => page.evaluate(id => replyVersionsTestCtx.data.get('message:' + JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id]) + ':' + id), id);
+    assert.deepEqual(await messageData(earlierId), record, 'regenerating another reply does not rewrite earlier alternatives');
+    await page.evaluate(() => vm().deleteMessage(vm().chatHistory.length - 2));
+    await page.getByRole('button', { name: '确认', exact: true }).click();
+    await page.waitForFunction(id => vm().chatHistory.at(-1)?.id === id, earlierId);
+    await page.evaluate(async id => {
+        const key = 'message:' + JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id]) + ':' + id;
+        const deadline = Date.now() + 10000;
+        while (await replyVersionsTestCtx.data.get(key)) {
+            if (Date.now() > deadline) throw new Error('Deleted reply alternatives were not removed');
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    }, laterId);
+    await waitCount('2 / 2');
+    assert.equal(await messageData(laterId), undefined, 'deleting the later turn removes its alternatives');
+    await page.getByRole('button', { name: '上一版', exact: true }).click(); await waitCount('1 / 2');
+    assert.equal((await read()).content, '原来的回复');
+    await page.getByRole('button', { name: '下一版', exact: true }).click(); await waitCount('2 / 2');
+    console.log('PASS each reply keeps its own versions; deleting the later turn exposes the earlier alternatives');
+
     fail = true;
     await page.evaluate(() => vm().regenerateMessage(vm().chatHistory.length - 1));
     await page.getByRole('button', { name: '确认', exact: true }).click();
@@ -92,8 +119,15 @@ try {
     assert.equal(await stored(), undefined);
     await page.evaluate(() => vm().selectCharacter(0)); await waitCount('11 / 12');
     await page.evaluate(async () => { await RPHubSDK.flush(); await RPH_R2_FLUSH_PERSISTENCE(); });
+    await page.evaluate(async () => {
+        const scope = JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id]);
+        const key = 'message:' + scope + ':' + vm().chatHistory.at(-1).id;
+        await replyVersionsTestCtx.data.set('scope:' + scope, await replyVersionsTestCtx.data.get(key));
+        await replyVersionsTestCtx.data.remove(key);
+    });
     await page.reload({ waitUntil: 'domcontentloaded' }); await waitCount('11 / 12');
     assert.deepEqual(await read(), selected);
+    assert.equal(await page.evaluate(async () => Array.isArray(await replyVersionsTestCtx.data.get('scope:' + JSON.stringify([vm().currentCharacter.uuid, vm().currentStoryBranch.id])))), true);
     await page.locator('.app-nav-trigger:visible').first().click();
     await page.locator('[data-rph-workshop-manager-entry]').click();
     await page.locator('[data-rph-workshop-module-row]').filter({ hasText: '重抽多版本' }).locator('[data-rph-workshop-uninstall]').click();

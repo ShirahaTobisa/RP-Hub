@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 RPHubSDK.register({
-    id: 'reply-versions', name: '重抽多版本', version: '1.0.0', requiresApi: 10, hooks: true,
+    id: 'reply-versions', name: '重抽多版本', version: '1.1.0', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         /* @shared/variable-history */
@@ -13,19 +13,61 @@ RPHubSDK.register({
         const last = () => history().at(-1);
         const busy = () => !!ctx.app.get('isConversationBusy') || ctx.app.get('uiTemplateUpdateStatus')?.state === 'running';
         const clone = value => value === undefined ? null : JSON.parse(JSON.stringify(value));
-        const keyFor = key => 'scope:' + key;
-        const records = new Map();
-        let current = null, currentScope = '', loading = true, switching = false, candidate = null, operation = null, revision = 0;
+        const keyFor = (key, id) => 'message:' + key + ':' + id;
+        const records = new Map(), indices = new Map();
+        const knownScopes = ctx.data.get('scopes').then(value => Array.isArray(value) ? value : []);
+        let current = null, currentScope = '', loading = true, switching = false, candidate = null, operation = null, deletion = null, revision = 0;
         let controls = null;
 
-        function read(key) {
-            if (!records.has(key)) records.set(key, ctx.data.get(keyFor(key)));
-            return records.get(key);
+        async function rememberScope(key) {
+            const keys = await knownScopes;
+            if (!keys.includes(key)) { await ctx.data.set('scopes', [...keys, key]); keys.push(key); }
         }
-        async function store(key, value) {
-            if (value) await ctx.data.set(keyFor(key), value);
-            else await ctx.data.remove(keyFor(key));
-            records.set(key, Promise.resolve(value));
+        function indexFor(key) {
+            if (!indices.has(key)) indices.set(key, (async () => {
+                const saved = await ctx.data.get('scope:' + key);
+                if (!saved?.versions) return Array.isArray(saved) ? saved : [];
+                // 原来的分支单记录迁到消息键，分支键只留消息 ID。
+                await ctx.data.set(keyFor(key, saved.messageId), saved);
+                await rememberScope(key);
+                await ctx.data.set('scope:' + key, [saved.messageId]);
+                return [saved.messageId];
+            })());
+            return indices.get(key);
+        }
+        async function read(key, id) {
+            await indexFor(key);
+            if (!id) return;
+            const fullKey = keyFor(key, id);
+            if (!records.has(fullKey)) records.set(fullKey, ctx.data.get(fullKey));
+            return records.get(fullKey);
+        }
+        async function removeMessages(key, ids) {
+            const index = await indexFor(key);
+            for (const id of ids) {
+                await ctx.data.remove(keyFor(key, id));
+                records.delete(keyFor(key, id));
+                const at = index.indexOf(id);
+                if (at >= 0) index.splice(at, 1);
+            }
+            if (ids.length) await ctx.data.set('scope:' + key, index);
+        }
+        async function store(key, value, previousId) {
+            const fullKey = keyFor(key, value.messageId), index = await indexFor(key);
+            await rememberScope(key);
+            const added = !index.includes(value.messageId);
+            if (added) { await ctx.data.set('scope:' + key, [...index, value.messageId]); index.push(value.messageId); }
+            await ctx.data.set(fullKey, value);
+            records.set(fullKey, Promise.resolve(value));
+            if (previousId && previousId !== value.messageId) await removeMessages(key, [previousId]);
+        }
+        async function removeScope(key) {
+            await removeMessages(key, [...await indexFor(key)]);
+            await ctx.data.remove('scope:' + key);
+            indices.delete(key);
+            const keys = await knownScopes;
+            const at = keys.indexOf(key);
+            if (at >= 0) { keys.splice(at, 1); await ctx.data.set('scopes', keys); }
         }
         function report(error) {
             ctx.log('回复版本保存失败', error);
@@ -100,16 +142,12 @@ RPHubSDK.register({
             paint();
             if (!key) return;
             try {
-                const record = await read(key);
+                const message = last(), record = await read(key, message?.role === 'assistant' ? message.id : null);
                 if (seq !== revision || key !== scope()) return;
-                const message = last();
-                const latestAssistant = history().findLast(item => item?.role === 'assistant');
-                if (record && !operation && !busy() && record.messageId !== latestAssistant?.id) {
-                    await store(key, null);
-                    if (seq !== revision || key !== scope()) return;
-                } else if (record && record.messageId === message?.id) { current = record; currentScope = key; }
+                if (record && record.messageId === message?.id) { current = record; currentScope = key; }
             } catch (error) {
-                records.delete(key);
+                records.delete(keyFor(key, last()?.id));
+                indices.delete(key);
                 ctx.log('回复版本读取失败', error);
                 ctx.ui.toast('回复版本读取失败');
             } finally {
@@ -151,6 +189,23 @@ RPHubSDK.register({
             finally { switching = false; void refresh(); }
         }
 
+        for (const name of ['deleteMessage', 'clearChat', 'deleteSelectedStoryBranch']) {
+            ctx.hooks.wrap(name, (next, ...args) => {
+                const character = ctx.app.get('currentCharacter')?.uuid;
+                const branch = name === 'deleteSelectedStoryBranch' ? ctx.app.get('selectedStoryRouteNode')?.id : ctx.app.get('currentStoryBranch')?.id;
+                deletion = character && branch ? { key: JSON.stringify([character, branch]), character, branch, whole: name === 'deleteSelectedStoryBranch' } : null;
+                try { return next(...args); }
+                finally { deletion = null; }
+            });
+        }
+        ctx.hooks.wrap('deleteCharacterData', async (next, char, ...args) => {
+            const saved = await window.RPHubStorage.getScopedStoredValue('branches', char.uuid);
+            const keys = new Set([JSON.stringify([char.uuid, 'main']), ...(saved?.branches || []).map(branch => JSON.stringify([char.uuid, branch.id])),
+                ...(await knownScopes).filter(key => JSON.parse(key)[0] === char.uuid)]);
+            const result = await next(char, ...args);
+            for (const key of keys) await removeScope(key);
+            return result;
+        });
         ctx.hooks.wrap('regenerateMessage', (next, index, ...args) => {
             const message = history()[index];
             if (operation || switching) return;
@@ -160,6 +215,24 @@ RPHubSDK.register({
             finally { candidate = null; }
         });
         ctx.hooks.wrap('confirmAction', (next, text, callback) => {
+            if (deletion) {
+                const removed = deletion;
+                return next(text, async () => {
+                    await callback();
+                    try {
+                        if (removed.whole) {
+                            const saved = await window.RPHubStorage.getScopedStoredValue('branches', removed.character);
+                            if (!saved?.branches?.some(branch => branch.id === removed.branch)) await removeScope(removed.key);
+                        } else {
+                            if (scope() === removed.key && await ctx.app.saveChatHistory() === false) return;
+                            const storageScope = window.RPHubStoryBranches.getStoryBranchScopeId(removed.character, removed.branch);
+                            const messages = scope() === removed.key ? history() : await window.RPHubStorage.getScopedStoredValue('chat', storageScope) || [];
+                            const present = new Set(messages.map(message => message.id));
+                            await removeMessages(removed.key, (await indexFor(removed.key)).filter(id => !present.has(id)));
+                        }
+                    } catch (error) { report(error); }
+                });
+            }
             if (!candidate) return next(text, callback);
             const selected = candidate;
             return next(text, async () => {
@@ -175,7 +248,7 @@ RPHubSDK.register({
                             const message = last();
                             if (job.completed && message?.role === 'assistant' && message.content?.trim() && !message.responseError) {
                                 const messageId = message.id;
-                                const saved = await read(job.key);
+                                const saved = await read(job.key, job.id);
                                 const record = saved && saved.messageId === job.id && saved.turn === job.turn
                                     ? { ...saved, versions: [...saved.versions] }
                                     : { messageId: job.id, turn: job.turn, selected: 0, versions: [null] };
@@ -184,7 +257,7 @@ RPHubSDK.register({
                                 if (record.versions.length > 12) record.versions.shift();
                                 record.selected = record.versions.length - 1;
                                 record.messageId = messageId;
-                                try { await store(job.key, record); }
+                                try { await store(job.key, record, job.id); }
                                 catch (error) {
                                     ctx.log('旧版本未能保留', error);
                                     ctx.ui.toast('旧版本未能保留');
