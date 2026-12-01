@@ -98,11 +98,32 @@
             const wrappers = names.map((name) => `function ${name}(...args) { return rphSetup.call$('${name}', ${name}$rph, args); }`).join(' ');
             const setup = (0, eval)(`(function rphSetup${head[1]} { rphSetup.bind$({ ${names.join(', ')} }); ${wrappers}${body})`);
             setup.call$ = hookCall;
-            setup.bind$ = (functions) => { state.hooks.functions = functions; };
+            setup.bind$ = (functions) => { Object.assign(state.hooks.functions ||= {}, functions); };
             options.setup = setup;
         } catch (error) {
             log('official function hooks unavailable', error);
         }
+    }
+
+    // API 12：官方在 app.js 加载时就解构这些函数，先接住 data-services.js 的赋值。
+    function installUiTemplateHooks() {
+        let current = window.RPHubUiTemplateUtils;
+        const wrap = (value) => {
+            if (!value || typeof value !== 'object') return value;
+            const wrapped = { ...value };
+            for (const [name, original] of Object.entries(value)) {
+                if (typeof original !== 'function') continue;
+                wrapped[name] = (...args) => hookCall(name, original, args);
+                (state.hooks.functions ||= {})[name] = wrapped[name];
+            }
+            return wrapped;
+        };
+        Object.defineProperty(window, 'RPHubUiTemplateUtils', {
+            configurable: true, enumerable: true,
+            get() { return current; },
+            set(value) { current = wrap(value); }
+        });
+        if (current) current = wrap(current);
     }
 
     function hookCall(name, original, args) {

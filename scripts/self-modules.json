@@ -115,6 +115,9 @@
   "DB/modules/tts-reader.js": [
     "src/DB/modules/tts-reader.js"
   ],
+  "DB/modules/variable-tools.js": [
+    "src/DB/modules/variable-tools.js"
+  ],
   "userscripts/character-voice.user.js": [
     "src/userscript/character-voice.header.js",
     "src/DB/ui-kit.js",

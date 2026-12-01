@@ -2,8 +2,8 @@
 (() => {
     'use strict';
 
-    const API_VERSION = 11;
-    const LOADER_VERSION = 'r2-workshop-10';
+    const API_VERSION = 12;
+    const LOADER_VERSION = 'r2-workshop-12';
     const LIST_KEY = 'rp_hub_workshop_modules_v1';
     // ctx.ui.addStyle(css, { early: true }) 的样式存在插件自己 storage 里的这个名字下，随卸载清理、随云同步走。
     const EARLY_STYLE_NAME = 'early-style';
@@ -944,11 +944,32 @@
             const wrappers = names.map((name) => `function ${name}(...args) { return rphSetup.call$('${name}', ${name}$rph, args); }`).join(' ');
             const setup = (0, eval)(`(function rphSetup${head[1]} { rphSetup.bind$({ ${names.join(', ')} }); ${wrappers}${body})`);
             setup.call$ = hookCall;
-            setup.bind$ = (functions) => { state.hooks.functions = functions; };
+            setup.bind$ = (functions) => { Object.assign(state.hooks.functions ||= {}, functions); };
             options.setup = setup;
         } catch (error) {
             log('official function hooks unavailable', error);
         }
+    }
+
+    // API 12：官方在 app.js 加载时就解构这些函数，先接住 data-services.js 的赋值。
+    function installUiTemplateHooks() {
+        let current = window.RPHubUiTemplateUtils;
+        const wrap = (value) => {
+            if (!value || typeof value !== 'object') return value;
+            const wrapped = { ...value };
+            for (const [name, original] of Object.entries(value)) {
+                if (typeof original !== 'function') continue;
+                wrapped[name] = (...args) => hookCall(name, original, args);
+                (state.hooks.functions ||= {})[name] = wrapped[name];
+            }
+            return wrapped;
+        };
+        Object.defineProperty(window, 'RPHubUiTemplateUtils', {
+            configurable: true, enumerable: true,
+            get() { return current; },
+            set(value) { current = wrap(value); }
+        });
+        if (current) current = wrap(current);
     }
 
     function hookCall(name, original, args) {
@@ -1623,6 +1644,7 @@
     const enabled = state.installations.filter((entry) => entry.enabled);
     state.runtimeActive = !state.safeMode && enabled.length > 0;
     if (state.runtimeActive) {
+        if (enabled.some((entry) => entry.hooks)) installUiTemplateHooks();
         applyEarlyStyles(enabled);
         for (const entry of enabled) createRuntime(entry);
         holdMount(enabled.filter((entry) => entry.beforeMount).map((entry) => state.runtimesByUrl.get(entry.url)),

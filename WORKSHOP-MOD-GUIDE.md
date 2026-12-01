@@ -50,7 +50,7 @@ Mod 是由用户在“模块管理”面板通过 URL 或文件导入安装的 J
 | `id` | 必填字符串，必须匹配 `^[a-z0-9-]{3,32}$`；也是存储隔离和卸载清理的身份。 |
 | `name` | 必填、非空字符串；显示在模块管理面板。 |
 | `version` | 必填、非空字符串；loader 不解释版本格式，只负责显示。 |
-| `requiresApi` | 必须是整数；大于当前 `apiVersion` 时拒载并显示 `api-mismatch`。当前 API 是 `10`；使用 `ctx.data` 的模块至少声明 `2`，使用 `ctx.app.get/watch`、`ctx.requests` 或生成事件的模块声明 `3`，使用 `ctx.app.set` 或 `ctx.ui.addComposerButton` 的模块声明 `4`，使用 `ctx.image` 的模块声明 `5`；离不开 `beforeMount` 的模块声明 `6`（可有可无的不用改，旧外壳会忽略它）；离不开 `ctx.ai` 的模块声明 `7`（可有可无的可以先判断 `ctx.ai` 在不在）；离不开 `ctx.ui.addPage` 的模块声明 `8`（可以先判断它在不在，旧外壳退回 `addSidebarEntry`）；离不开 `ctx.app.saveChatHistory` 的模块声明 `9`（可以先判断它在不在）；用 `ctx.ui.addStyle`、`ctx.ui.attach`、`ctx.provide`、`ctx.use`、`ctx.hooks` 或在 `beforeMount` 里用 `ctx` 的模块声明 `10`。 |
+| `requiresApi` | 必须是整数；大于当前 `apiVersion` 时拒载并显示 `api-mismatch`。当前 API 是 `12`；使用 `ctx.data` 的模块至少声明 `2`，使用 `ctx.app.get/watch`、`ctx.requests` 或生成事件的模块声明 `3`，使用 `ctx.app.set` 或 `ctx.ui.addComposerButton` 的模块声明 `4`，使用 `ctx.image` 的模块声明 `5`；离不开 `beforeMount` 的模块声明 `6`（可有可无的不用改，旧外壳会忽略它）；离不开 `ctx.ai` 的模块声明 `7`（可有可无的可以先判断 `ctx.ai` 在不在）；离不开 `ctx.ui.addPage` 的模块声明 `8`（可以先判断它在不在，旧外壳退回 `addSidebarEntry`）；离不开 `ctx.app.saveChatHistory` 的模块声明 `9`（可以先判断它在不在）；用 `ctx.ui.addStyle`、`ctx.ui.attach`、`ctx.provide`、`ctx.use`、`ctx.hooks` 或在 `beforeMount` 里用 `ctx` 的模块声明 `10`。 |
 | `init(ctx)` | 必填函数；应用启动落定后调用。抛错会隔离为 `init-error`。 |
 | `beforeMount({ options, root, ctx })` | 可选函数（API 6，`ctx` 是 API 10）；官方页面挂载前调用一次，见下文。 |
 | `hooks` | 可选，`true`（API 10）；要用 `ctx.hooks` 包住官方函数的模块写上，见下文。 |
@@ -252,10 +252,11 @@ manifest 要写 `hooks: true`；和 `beforeMount` 一样，新装后要再刷新
 - `has(name)`、`names()`：这个版本的官方代码里有没有这个函数、一共有哪些（挂载后才有结果，在 `init` 里判断）。
 
 能包住的是 `setup` 最外层写成 `const 名字 = (参数) => …` 的函数，官方 2.0.6 里有三百多个，如 `sendMessage`、`generateResponse`、`selectCharacter`、`showToast`。
+API 12 还支持 `RPHubUiTemplateUtils` 导出的函数，如 `parseUiTemplateUpdates`、`applyUiTemplateUpdateListToTemplate` 和 `renderUiTemplateHtml`；使用这些函数的插件声明 `requiresApi: 12`。
 名字是官方代码里的名字，官方改名或删掉后 `has` 返回 `false`、包装不再被调用，所以用之前先判断，没有时让这部分功能停用。
 
 互不影响的保证：某个插件的 `handler` 出错只记日志，官方函数和其他插件的包装照常执行；官方函数自己抛的错原样往上抛。
-官方把 `setup` 改得加载器认不出时，页面照常，只是所有插件的 `ctx.hooks` 都不可用（`names()` 为空），别的接口不受影响。
+官方把 `setup` 改得加载器认不出时，页面照常，`names()` 里不再列出主程序函数；变量工具函数仍可包装。
 要在页面挂载时就生效的包装（比如包住启动时的读取），在 `beforeMount` 里用 `ctx.hooks.wrap` 登记。
 
 ```js

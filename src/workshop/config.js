@@ -2,8 +2,8 @@
 (() => {
     'use strict';
 
-    const API_VERSION = 11;
-    const LOADER_VERSION = 'r2-workshop-10';
+    const API_VERSION = 12;
+    const LOADER_VERSION = 'r2-workshop-12';
     const LIST_KEY = 'rp_hub_workshop_modules_v1';
     // ctx.ui.addStyle(css, { early: true }) 的样式存在插件自己 storage 里的这个名字下，随卸载清理、随云同步走。
     const EARLY_STYLE_NAME = 'early-style';

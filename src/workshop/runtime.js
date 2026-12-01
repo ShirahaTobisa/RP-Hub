@@ -179,6 +179,7 @@
     const enabled = state.installations.filter((entry) => entry.enabled);
     state.runtimeActive = !state.safeMode && enabled.length > 0;
     if (state.runtimeActive) {
+        if (enabled.some((entry) => entry.hooks)) installUiTemplateHooks();
         applyEarlyStyles(enabled);
         for (const entry of enabled) createRuntime(entry);
         holdMount(enabled.filter((entry) => entry.beforeMount).map((entry) => state.runtimesByUrl.get(entry.url)),

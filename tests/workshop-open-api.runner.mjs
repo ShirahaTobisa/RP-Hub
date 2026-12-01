@@ -144,13 +144,13 @@ try {
     assert.equal(await page.evaluate(() => openProbe.ctx.hooks.names().length), names.length);
     console.log('PASS hooks still install after another plugin rebuilt the official setup before mount');
 
-    // 官方写法变了、改写不了：页面照常，别的接口照常，只是 ctx.hooks 用不了。
+    // 官方 setup 改写不了时，主程序函数不可用；独立的变量工具函数仍可包装。
     await setModules(['probe-open-break.js', 'probe-open.js']);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await ready('openBreak');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await ready('openProbe');
-    assert.deepEqual(await page.evaluate(() => [openProbe.ctx.hooks.has('sendMessage'), openProbe.ctx.hooks.names().length]), [false, 0]);
+    assert.deepEqual(await page.evaluate(() => [openProbe.ctx.hooks.has('sendMessage'), openProbe.ctx.hooks.has('parseUiTemplateUpdates')]), [false, true]);
     assert.equal(await page.evaluate(`${vm}.chatHistory.length`), 3);
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--open-probe')), '1');
     console.log('PASS when the official setup cannot be rewritten the page and other interfaces keep working');
