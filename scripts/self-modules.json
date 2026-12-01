@@ -82,6 +82,9 @@
   "DB/modules/multi-provider.js": [
     "src/DB/modules/multi-provider.js"
   ],
+  "DB/modules/input-protection.js": [
+    "src/DB/modules/input-protection.js"
+  ],
   "DB/modules/library-tools.js": [
     "src/DB/modules/library-tools.js"
   ],
