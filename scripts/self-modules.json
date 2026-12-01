@@ -100,6 +100,9 @@
   "DB/modules/reading-tools.js": [
     "src/DB/modules/reading-tools.js"
   ],
+  "DB/modules/reply-versions.js": [
+    "src/DB/modules/reply-versions.js"
+  ],
   "DB/modules/site-backup.js": [
     "src/DB/modules/site-backup.js"
   ],
