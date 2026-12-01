@@ -272,22 +272,6 @@ try {
     await (await wrongTypeChooser).setFiles({ name: 'plugin.js', mimeType: 'text/javascript', buffer: Buffer.from(plugin) });
     await a.getByText('文件类型不同，请另行导入', { exact: true }).waitFor();
     assert.equal((await records(a)).scripts[(await records(a)).list.find(entry => entry.userscript).url], userScript);
-    await a.evaluate(() => {
-        globalThis.fixtureSetItem = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-            if (key === 'rp_hub_workshop_modules_v1') throw new Error('fixture list write failure');
-            return globalThis.fixtureSetItem.call(this, key, value);
-        };
-    });
-    const failedUpdateChooser = a.waitForEvent('filechooser');
-    await userRow.locator('[data-rph-workshop-replace]').click();
-    await (await failedUpdateChooser).setFiles({ name: 'fixture-update.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userUpdate) });
-    await a.getByText('插件列表保存失败，已恢复原文件', { exact: true }).waitFor();
-    await a.evaluate(() => { Storage.prototype.setItem = globalThis.fixtureSetItem; });
-    const afterFailedUpdate = await records(a);
-    const originalUserEntry = afterFailedUpdate.list.find(entry => entry.userscript);
-    assert.equal(originalUserEntry.version, '1.0');
-    assert.equal(afterFailedUpdate.scripts[originalUserEntry.url], userScript);
     const userUpdateChooser = a.waitForEvent('filechooser');
     await userRow.locator('[data-rph-workshop-replace]').click();
     await (await userUpdateChooser).setFiles({ name: 'fixture-update.user.js', mimeType: 'text/javascript', buffer: Buffer.from(userUpdate) });

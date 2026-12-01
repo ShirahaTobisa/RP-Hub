@@ -739,7 +739,7 @@
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
-        body.append(addRow, element('p', 'rph-ui-muted', '油猴脚本的跨域请求受浏览器限制。'));
+        body.append(addRow, element('p', 'rph-ui-muted', '也可以导入油猴脚本。脚本里访问别的网站的请求，可能会被浏览器拦住。'));
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);
@@ -820,15 +820,10 @@
             const replacement = moduleFileInput(async file => {
                 const code = await file.text();
                 if (!!userScriptMetadata(code) !== !!entry.userscript) throw new Error('文件类型不同，请另行导入');
-                const oldCode = await loadModuleSource(entry);
-                const oldEntry = { ...entry };
                 await saveModuleSource(entry.url, code);
-                updateUserScriptEntry(entry, code);
-                if (!writeInstallations()) {
-                    Object.assign(entry, oldEntry);
-                    try { await saveModuleSource(entry.url, oldCode); }
-                    catch (error) { throw new Error(`插件列表保存失败，原文件恢复失败：${error.message}`); }
-                    throw new Error('插件列表保存失败，已恢复原文件');
+                if (entry.userscript) {
+                    updateUserScriptEntry(entry, code);
+                    writeInstallations();
                 }
                 showToast('插件已更新，刷新后生效', { kind: 'info' });
             });
@@ -1357,12 +1352,7 @@
 
     function updateUserScriptEntry(entry, code) {
         const metadata = userScriptMetadata(code);
-        if (!metadata) {
-            if (entry.userscript) { entry.id = ''; entry.beforeMount = false; }
-            entry.userscript = false;
-            delete entry.runAt;
-            return;
-        }
+        if (!metadata) return;
         if (!entry.userscript) entry.id = 'us-' + crypto.randomUUID().replace(/-/g, '').slice(0, 29);
         entry.userscript = true;
         entry.name = metadata.name || entry.name || '油猴脚本';

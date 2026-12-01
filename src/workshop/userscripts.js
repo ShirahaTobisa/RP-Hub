@@ -12,12 +12,7 @@
 
     function updateUserScriptEntry(entry, code) {
         const metadata = userScriptMetadata(code);
-        if (!metadata) {
-            if (entry.userscript) { entry.id = ''; entry.beforeMount = false; }
-            entry.userscript = false;
-            delete entry.runAt;
-            return;
-        }
+        if (!metadata) return;
         if (!entry.userscript) entry.id = 'us-' + crypto.randomUUID().replace(/-/g, '').slice(0, 29);
         entry.userscript = true;
         entry.name = metadata.name || entry.name || '油猴脚本';
