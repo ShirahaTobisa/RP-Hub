@@ -14,43 +14,51 @@ RPHubSDK.register({
             wordCount: branchesApi.getConversationBodyLength(messages)
         });
 
-        ctx.hooks.wrap('exportCharacterChat', async (_next, index) => {
-            const char = ctx.app.get('characters')?.[index];
-            if (!char) return;
-            try {
-                const current = ctx.app.get('currentCharacterIndex') === index;
-                if (current) await call('saveConversationMutationNow');
-                const saved = await storage.getScopedStoredValue('branches', char.uuid);
-                const branches = current ? clone(ctx.app.get('storyBranches')) : branchesApi.normalizeStoryBranches(char, saved);
-                const active = current ? ctx.app.get('currentStoryBranch')?.id : saved?.activeBranchId || 'main';
-                const templates = call('getUiTemplatesForRuntime', char), records = [];
-                for (const branch of branches) {
-                    const key = scope(char.uuid, branch.id), live = current && branch.id === active;
-                    let messages = live ? ctx.app.get('chatHistory') : await storage.getScopedStoredValue('chat', key);
-                    if (messages === undefined && branch.id === 'main') messages = await storage.getScopedStoredValue('chat', index);
-                    const memories = await storage.getScopedStoredValue('classic_memories', key);
-                    const uiRuntime = templates.flatMap(template => {
-                        const stored = template.runtimeByCharacter?.[key];
-                        const runtime = live ? { ...stored, variableState: template.variableState, changeLog: template.changeLog }
-                            : stored || (branch.id === 'main' && kind(template) === 'character' ? template : null);
-                        return runtime?.variableState ? [{ templateId: String(template.id || ''), templateName: String(template.name || ''), scope: kind(template),
-                            variableState: runtime.variableState, changeLog: runtime.changeLog || [],
-                            checkpointState: runtime.checkpointState || null, checkpointTurn: Number(runtime.checkpointTurn) || 0 }] : [];
-                    });
-                    records.push(clone({ branchId: branch.id, messages: messages || [], memories: memories || [], uiRuntime }));
-                }
-                if (!records.some(record => record.messages.length || record.memories.length || record.uiRuntime.length)) {
-                    ctx.ui.toast('当前角色没有可导出的聊天记录'); return;
-                }
-                const manifest = { type: 'rp-hub-branch-chat', version: 1, characterName: char.name || '', exportedAt: new Date().toISOString(),
-                    includesUiState: true, includesMemories: true,
-                    uiTemplateMeta: templates.map(template => ({ id: String(template.id || ''), name: String(template.name || ''), scope: kind(template) })),
-                    activeBranchId: branches.some(branch => branch.id === active) ? active : 'main',
-                    branches: branches.map((branch, index) => metadata(branch, records[index].messages)) };
-                const blob = new Blob([[manifest, ...records].map(record => JSON.stringify(record)).join('\n')], { type: 'application/x-ndjson;charset=utf-8' });
-                window.RPHubCardUtils.downloadBlob(blob, (char.name || 'character') + '_全部分支_chat.jsonl');
-                ctx.ui.toast(`已导出 ${branches.length} 个分支，含记忆和状态栏数值`);
-            } catch (error) { ctx.log('聊天导出失败', error); ctx.ui.toast('聊天导出失败：' + error.message); }
+        let exportQueue = Promise.resolve();
+        ctx.hooks.wrap('exportCharacterChat', (next, index) => {
+            const job = exportQueue.then(async () => {
+                const char = ctx.app.get('characters')?.[index];
+                if (!char) return next(index);
+                try {
+                    const current = ctx.app.get('currentCharacterIndex') === index;
+                    if (current) await call('saveConversationMutationNow');
+                    const cardUtils = window.RPHubCardUtils, download = cardUtils.downloadBlob, pending = [];
+                    const extend = async blob => {
+                        let records;
+                        try { records = (await blob.text()).split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)); }
+                        catch (_) { return blob; }
+                        const [manifest, ...data] = records;
+                        if (manifest?.type !== 'rp-hub-branch-chat') return blob;
+                        const templates = call('getUiTemplatesForRuntime', char);
+                        Object.assign(manifest, { includesUiState: true, includesMemories: true,
+                            uiTemplateMeta: templates.map(template => ({ id: String(template.id || ''), name: String(template.name || ''), scope: kind(template) })) });
+                        for (const record of data) {
+                            const key = scope(char.uuid, record.branchId);
+                            const live = ctx.app.get('currentCharacter')?.uuid === char.uuid && ctx.app.get('currentStoryBranch')?.id === record.branchId;
+                            record.uiRuntime = clone(templates.flatMap(template => {
+                                const stored = template.runtimeByCharacter?.[key];
+                                const runtime = live ? { ...stored, variableState: template.variableState, changeLog: template.changeLog }
+                                    : stored || (record.branchId === 'main' && kind(template) === 'character' ? template : null);
+                                return runtime?.variableState ? [{ templateId: String(template.id || ''), templateName: String(template.name || ''), scope: kind(template),
+                                    variableState: runtime.variableState, changeLog: runtime.changeLog || [],
+                                    checkpointState: runtime.checkpointState || null, checkpointTurn: Number(runtime.checkpointTurn) || 0 }] : [];
+                            }));
+                            record.memories = await storage.getScopedStoredValue('classic_memories', key) || [];
+                        }
+                        return new Blob([records.map(record => JSON.stringify(record)).join('\n')], { type: blob.type });
+                    };
+                    cardUtils.downloadBlob = (blob, filename, ...args) => {
+                        if (!String(filename).endsWith('.jsonl')) return download(blob, filename, ...args);
+                        const job = extend(blob).then(extended => download(extended, filename, ...args));
+                        pending.push(job);
+                        return job;
+                    };
+                    try { await next(index); await Promise.all(pending); }
+                    finally { cardUtils.downloadBlob = download; }
+                } catch (error) { ctx.log('聊天导出失败', error); ctx.ui.toast('聊天导出失败：' + error.message); }
+            });
+            exportQueue = job.catch(() => {});
+            return job;
         });
 
         ctx.hooks.wrap('importCharacter', async (next, event) => {
