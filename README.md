@@ -77,7 +77,7 @@ npm run build
 | [library-tools.js](DB/modules/library-tools.js) | 世界书、预设、正则搜索；设置页的个人、接口、数据、全部页签 |
 | [story-director.js](DB/modules/story-director.js) | 按角色与分支保存草稿；场景备忘与插入深度；下一轮导演小纸条；长按发送切换叙事节奏 |
 | [reading-tools.js](DB/modules/reading-tools.js) | 当前分支完整聊天搜索、展开旧楼层并定位；文字和整楼收藏；返回聊天滚底、图片预览与保存、前台游玩时长 |
-| [variable-tools.js](DB/modules/variable-tools.js) | 状态栏变量加固：修复输出格式，跳过错误字段；重算本轮变量，保留 300 条历史，模板支持条件显示 |
+| [variable-tools.js](DB/modules/variable-tools.js) | 状态栏变量加固：修复输出格式、转换明确类型，兼容外层包装和平铺字段、合并重复输出，跳过错误字段；重算本轮变量，保留 300 条历史，模板支持条件显示 |
 | [reply-versions.js](DB/modules/reply-versions.js) | 重抽多版本：最新 AI 回复最多保留 12 版，左右切换正文与本轮变量；未生成新回复时恢复原版，卸载后保留当前回复 |
 | [skins.js](DB/modules/skins.js) | 字号、字体与整体缩放；按角色设置夜间卡片适配；十套布局与预览，沿用原有皮肤和导航 |
 

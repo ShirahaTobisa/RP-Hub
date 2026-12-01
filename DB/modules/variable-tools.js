@@ -137,8 +137,157 @@
         return { ...template, variableState: variables, htmlTemplate: render(tree, { value: root, key: '', index: 0, length: 1 }) };
     }
 
+    // 模型输出的包装和类型写法参考 MyRP；仍由官方校验模板及字段。
+    function compatibleUpdates(parsed, templates) {
+        const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+        const own = (value, key) => value != null && Object.hasOwn(Object(value), key);
+        const initial = template => window.RPHubUiTemplateUtils.inferInitialUiTemplateState(template);
+        const resolve = id => {
+            const text = String(id || '').trim();
+            const exact = templates.find(template => String(template.id) === text);
+            if (exact) return exact;
+            const ids = templates.filter(template => String(template.id).toLowerCase() === text.toLowerCase());
+            if (ids.length) return ids.length === 1 ? ids[0] : null;
+            const names = templates.filter(template => template.name != null && String(template.name).toLowerCase() === text.toLowerCase());
+            return names.length === 1 ? names[0] : null;
+        };
+        const protectedField = key => templates.some(template => own(initial(template), key));
+        const wrapper = value => record(value) && ['id', 'templateId', 'template_id', 'name'].some(key => own(value, key))
+            && ['variables', 'data', 'state'].some(key => own(value, key));
+        const raw = parsed.updates?.length === 1 && parsed.updates[0]?.id === ''
+            ? parsed.updates[0].variables : null;
+        const rawId = record(raw) ? (raw.id ?? raw.templateId ?? raw.template_id ?? raw.name) : '';
+        const rawTemplate = rawId ? resolve(rawId) : null;
+        const rawProtected = key => rawTemplate ? own(initial(rawTemplate), key) : protectedField(key);
+        const rawContainer = key => raw?.[key] !== null && typeof raw?.[key] === 'object'
+            && !rawProtected(key)
+            && !Object.keys(raw).some(other => other !== key && rawProtected(other));
+        let entries;
+        if (record(raw) && Array.isArray(raw.updates) && rawContainer('updates')) entries = raw.updates;
+        else if (Array.isArray(raw) && raw.length && raw.every(wrapper)) entries = raw;
+        else if (wrapper(raw) && ['variables', 'data', 'state'].some(key => own(raw, key) && rawContainer(key))) entries = [raw];
+        else if (record(raw) && templates.length === 1
+            && ['variables', 'data', 'state'].some(key => own(raw, key) && rawContainer(key))) {
+            const key = ['variables', 'data', 'state'].find(field => own(raw, field) && rawContainer(field));
+            const item = { ...raw, id: '', variables: raw[key] };
+            if (key !== 'variables') delete item[key];
+            entries = [item];
+        }
+        else if (record(raw) && templates.length && Object.keys(raw).length
+            && Object.values(raw).every(value => value && typeof value === 'object')
+            && (templates.length > 1 || Object.keys(raw).some(key => resolve(key)))
+            && !Object.keys(raw).some(protectedField)) {
+            entries = Object.entries(raw).map(([id, variables]) => ({ id, variables }));
+        } else entries = parsed.updates;
+        if (!Array.isArray(entries)) return structuredClone(parsed);
+
+        const merge = (left, right) => {
+            if (!record(left) || !record(right)) return structuredClone(right);
+            const result = { ...left };
+            for (const [key, value] of Object.entries(right)) {
+                Object.defineProperty(result, key, { value: own(result, key) ? merge(result[key], value) : structuredClone(value),
+                    writable: true, enumerable: true, configurable: true });
+            }
+            return result;
+        };
+        const convert = (value, samples, current) => {
+            const defined = samples.filter(sample => sample !== null && sample !== undefined);
+            const types = new Set(defined.map(sample => Array.isArray(sample) ? 'array' : typeof sample));
+            if (types.size === 1) {
+                const type = [...types][0];
+                if (type === 'number' && typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())
+                    && Number.isFinite(Number(value.trim()))) return Number(value.trim());
+                if (type === 'string' && (typeof value === 'number' || typeof value === 'boolean')) return String(value);
+                if (type === 'boolean') {
+                    if (typeof value === 'string' && /^(true|false)$/i.test(value.trim())) return value.trim().toLowerCase() === 'true';
+                    if (value === 1 || value === 0) return value === 1;
+                }
+            }
+            if (Array.isArray(value)) return value.map((item, index) => convert(item, defined.filter(Array.isArray).flat(), current?.[index]));
+            if (!record(value)) return value;
+            const objects = defined.filter(record), result = {};
+            const model = Object.fromEntries(objects.flatMap(object => Object.entries(object)));
+            for (const [key, child] of Object.entries(expand(value, model, current))) {
+                const childSamples = objects.filter(sample => own(sample, key)).map(sample => sample[key]);
+                Object.defineProperty(result, key, { value: convert(child, childSamples, current?.[key]), writable: true, enumerable: true, configurable: true });
+            }
+            return result;
+        };
+        const expand = (variables, sample, current) => {
+            if (!record(variables) || !record(sample)) return variables;
+            const result = {};
+            for (const [key, value] of Object.entries(variables)) {
+                const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
+                const root = sample[parts[0]];
+                let pathModel = sample, pathCurrent = current, validPath = true;
+                for (const part of parts) {
+                    if (Array.isArray(pathModel)) {
+                        const length = Array.isArray(pathCurrent) ? pathCurrent.length : 0;
+                        if (!/^(0|[1-9]\d*)$/.test(part) || !Number.isSafeInteger(Number(part)) || Number(part) > length) {
+                            validPath = false; break;
+                        }
+                        pathModel = pathModel[part] ?? pathModel[0];
+                    } else pathModel = pathModel?.[part];
+                    pathCurrent = pathCurrent?.[part];
+                }
+                if (parts.length < 2 || own(sample, key) || !own(sample, parts[0]) || !root || typeof root !== 'object'
+                    || !validPath || parts.some(part => !part || ['__proto__', 'prototype', 'constructor'].includes(part))) {
+                    Object.defineProperty(result, key, { value: own(result, key) ? merge(result[key], value) : value,
+                        writable: true, enumerable: true, configurable: true });
+                    continue;
+                }
+                let target = result, model = sample, existing = current;
+                for (let i = 0; i < parts.length - 1; i++) {
+                    const part = parts[i];
+                    model = Array.isArray(model) ? (model[part] ?? model[0]) : model?.[part];
+                    existing = existing?.[part];
+                    if (!target[part] || typeof target[part] !== 'object') {
+                        target[part] = Array.isArray(model) ? (Array.isArray(existing) ? JSON.parse(JSON.stringify(existing)) : []) : {};
+                    }
+                    target = target[part];
+                }
+                target[parts.at(-1)] = value;
+            }
+            return result;
+        };
+        const updates = [], byId = new Map();
+        for (const entry of entries) {
+            if (!record(entry)) { updates.push(entry); continue; }
+            const isWrapper = wrapper(entry);
+            const idKey = ['id', 'templateId', 'template_id', 'name'].find(key => own(entry, key));
+            const valueKey = ['variables', 'data', 'state'].find(key => own(entry, key));
+            const id = isWrapper ? entry[idKey] : entry.id;
+            const template = resolve(id) || (!id && templates.length === 1 ? templates[0] : null);
+            const variables = isWrapper ? entry[valueKey] : entry.variables;
+            const normalized = { ...entry, id: template ? String(template.id) : id, variables };
+            if (isWrapper) {
+                if (idKey !== 'id') delete normalized[idKey];
+                if (valueKey !== 'variables') delete normalized[valueKey];
+            }
+            const key = template ? String(template.id) : null;
+            if (key && byId.has(key)) {
+                const previous = byId.get(key);
+                previous.variables = merge(previous.variables, normalized.variables);
+                for (const [field, value] of Object.entries(normalized)) {
+                    if (field !== 'variables') Object.defineProperty(previous, field, { value, writable: true, enumerable: true, configurable: true });
+                }
+            } else {
+                updates.push(normalized);
+                if (key) byId.set(key, normalized);
+            }
+        }
+        for (const update of updates) {
+            if (!record(update)) continue;
+            const template = resolve(update.id) || (!update.id && templates.length === 1 ? templates[0] : null);
+            if (!template) continue;
+            const sample = initial(template);
+            update.variables = convert(update.variables, [sample], template.variableState);
+        }
+        return { ...parsed, updates };
+    }
+
     RPHubSDK.register({
-        id: 'variable-tools', name: '状态栏变量加固', version: '1.0.0', requiresApi: 12, hooks: true,
+        id: 'variable-tools', name: '状态栏变量加固', version: '1.1.0', requiresApi: 12, hooks: true,
         init(ctx) {
                     function installVariableHistoryRewind(ctx) {
             ctx.hooks.wrap('rebuildUiTemplateStateFromLogs', (_next, template, remaining) => {
@@ -182,8 +331,10 @@
                 if (!parsed || typeof parsed !== 'object' || !parsedUpdates.has(parsed)) return next(parsed, templates, ...args);
                 try { return next(parsed, templates, ...args); }
                 catch (original) {
-                    const copy = structuredClone(parsed), removed = [];
-                    let error = original;
+                    const copy = compatibleUpdates(parsed, templates), removed = [];
+                    let error;
+                    try { return next(copy, templates, ...args); }
+                    catch (compatibleError) { error = compatibleError; }
                     for (;;) {
                         const edits = [], touched = new Set();
                         const issues = String(error.message || '').split('；');

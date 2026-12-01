@@ -93,6 +93,23 @@ try {
     assert.deepEqual(repaired, { array: [{ hp: 5 }, { hp: 2 }], energy: 42, bagKeys: [], editorRejected: true });
     console.log('PASS invalid fields alone are skipped; valid fields update and older values outside retained history survive recalculation');
 
+    reply = '继续探索。\n<ui_template_updates>{"updates":[{"id":"status","variables":{"hp":"7","note":123,"stats.hp":"9"}},{"templateId":"status","data":{"items":[{"name":"甲","alive":"false"}]}}]}</ui_template_updates>';
+    await send('继续探索');
+    assert.equal((await state()).hp, 7); assert.equal((await state()).note, '123');
+    assert.deepEqual((await state()).stats, { hp: 9, mp: 5 });
+    assert.deepEqual((await state()).items, [{ name: '甲', alive: false }]);
+    const shapes = await page.evaluate(() => {
+        const utils = RPHubUiTemplateUtils, template = vm().activeUiTemplates[0];
+        return [
+            { state: { hp: '6' } },
+            [{ templateId: 'STATUS', data: { hp: '6' } }],
+            { 状态栏: { hp: '6' } },
+            { updates: [{ id: 'status', variables: { hp: '6' } }] }
+        ].map(shape => utils.normalizeUiTemplateUpdateList(utils.parseUiTemplateUpdates(JSON.stringify(shape), [template]), [template]));
+    });
+    for (const shape of shapes) assert.deepEqual(shape, [{ id: 'status', variables: { hp: 6 } }]);
+    console.log('PASS wrapped updates merge duplicate templates, convert types and restore flat paths');
+
     const history = await page.evaluate(() => {
         const template = vm().activeUiTemplates[0];
         for (let i = 1; i <= 305; i++) RPHubUiTemplateUtils.applyUiTemplateUpdateListToTemplate(template, [{ id: template.id, variables: { hp: i + 20 } }], { turn: i });
