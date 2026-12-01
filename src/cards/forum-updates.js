@@ -12,6 +12,7 @@
     let cardUpdates = null;
     let cardCheck = null;
     let pendingCardUpdate = null;
+    let cardCleanup = null;
 
     function readCardUpdates() {
         if (!cardUpdates) {
@@ -24,6 +25,24 @@
     function saveCardUpdates(next) {
         cardUpdates = next;
         try { localStorage.setItem(CARD_UPDATES_KEY, JSON.stringify(next)); } catch (_) { /* storage full or blocked */ }
+    }
+
+    function cleanDeletedCards(chars) {
+        const state = readCardUpdates(), ids = new Set(chars.map(char => char.uuid));
+        const missing = [...new Set([...Object.keys(state.cards), ...(state.backups || [])])].filter(id => !ids.has(id));
+        if (!missing.length || cardCleanup || globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS) return;
+        cardCleanup = (async () => {
+            const index = await window.RPHubStorage.getStoredValue('character_index');
+            if (!Array.isArray(index?.order)) return;
+            const deleted = missing.filter(id => !index.order.includes(id));
+            for (const id of deleted) await window.RPHubStorage.deleteScopedStoredValue('card_backup', id);
+            if (!deleted.length) return;
+            const latest = readCardUpdates();
+            for (const id of deleted) delete latest.cards[id];
+            latest.backups = (latest.backups || []).filter(id => !deleted.includes(id));
+            saveCardUpdates(latest);
+        })().catch(error => window.RPHubUI.toast(`清理角色卡留底失败：${error.message}`))
+            .finally(() => { cardCleanup = null; });
     }
 
     // 从广场下载的卡，头像就是广场给的 PNG：紧跟在 IHDR 后面的是存卡片数据的 tEXt「chara」块。
@@ -94,7 +113,7 @@
             saveCardUpdates({ ...state, checkedAt: Date.now() });
             throw error;
         }
-        saveCardUpdates({ checkedAt: Date.now(), cards });
+        saveCardUpdates({ ...state, checkedAt: Date.now(), cards });
         if (failed) throw new Error('万相广场暂时不可用');
     }
 
@@ -129,35 +148,34 @@
     }
 
     // 分块更新和回退上一版功能参考 MyRP v1.24.5（作者 chenyifeiai）。
-    function pngImageBytes(url) {
-        const prefix = 'data:image/png;base64,';
-        if (typeof url !== 'string' || !url.startsWith(prefix)) return null;
-        try {
-            const bytes = Uint8Array.from(atob(url.slice(prefix.length)), (c) => c.charCodeAt(0));
-            if (![137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) return null;
-            const parts = [];
-            let offset = 8, ended = false;
-            while (offset + 12 <= bytes.length) {
-                const length = new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
-                const end = offset + length + 12;
-                if (end > bytes.length) return null;
-                const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-                if (!['tEXt', 'zTXt', 'iTXt'].includes(type)) parts.push(bytes.subarray(offset, end));
-                offset = end;
-                if (type === 'IEND') { ended = true; break; }
-            }
-            if (!ended || offset !== bytes.length) return null;
-            const result = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
-            let cursor = 0;
-            for (const part of parts) { result.set(part, cursor); cursor += part.length; }
-            return result;
-        } catch (_) { return null; }
+    function* pngImageChunks(bytes) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let offset = 8;
+        while (offset + 12 <= bytes.length) {
+            const end = offset + view.getUint32(offset) + 12;
+            if (end > bytes.length) throw new Error('PNG 数据不完整');
+            const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+            if (!['tEXt', 'zTXt', 'iTXt'].includes(type)) yield bytes.subarray(offset, end);
+            offset = end;
+        }
+        if (offset !== bytes.length) throw new Error('PNG 数据不完整');
     }
 
-    function sameCover(a, b) {
-        if (a === b) return true;
-        const first = pngImageBytes(a), second = pngImageBytes(b);
-        return Boolean(first && second && first.length === second.length && first.every((byte, i) => byte === second[i]));
+    function sameCover(avatar, buffer) {
+        const prefix = 'data:image/png;base64,';
+        if (typeof avatar !== 'string' || !avatar.startsWith(prefix)) return false;
+        try {
+            const decoded = atob(avatar.slice(prefix.length)), first = new Uint8Array(decoded.length), second = new Uint8Array(buffer);
+            for (let i = 0; i < decoded.length; i++) first[i] = decoded.charCodeAt(i);
+            for (let i = 0; i < 8; i++) if (first[i] !== second[i]) return false;
+            const a = pngImageChunks(first), b = pngImageChunks(second);
+            for (;;) {
+                const left = a.next(), right = b.next();
+                if (left.done || right.done) return left.done && right.done;
+                if (left.value.length !== right.value.length) return false;
+                for (let i = 0; i < left.value.length; i++) if (left.value[i] !== right.value[i]) return false;
+            }
+        } catch (_) { return false; }
     }
 
     function mergeTemplateRuntime(templates, current, byId = false) {
@@ -173,7 +191,7 @@
         });
     }
 
-    const cloneCardValue = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    const cloneCardValue = (value) => value === null || typeof value !== 'object' ? value : JSON.parse(JSON.stringify(value));
 
     async function updateCardInPlace(char, data, buffer, selected, fromForum) {
         const cards = window.RPHubCardUtils, ui = window.RPHubUiTemplateUtils, config = window.RPHubConfig;
@@ -189,17 +207,18 @@
         if (selected.templates) changes.uiTemplates = mergeTemplateRuntime(imported.uiTemplates.map((template) => (
             ui.normalizeUiTemplate({ ...ui.sanitizeUiTemplateImportEntry(template), id: window.RPHubUtils.generateUUID(), scope: 'character' })
         )), char.uiTemplates);
-        if (selected.cover && buffer) {
-            const avatar = await cards.blobToDataUrl(new Blob([buffer], { type: 'image/png' }));
-            if (!sameCover(char.avatar, avatar)) changes.avatar = avatar;
-        }
-        if (!Object.keys(changes).length) throw new Error('请选择更新内容');
+        if (selected.cover && buffer && !sameCover(char.avatar, buffer)) changes.avatar = await cards.blobToDataUrl(new Blob([buffer], { type: 'image/png' }));
+        if (!Object.keys(changes).length) throw new Error('所选内容没有变化');
         await flushAppState();
         const previous = Object.fromEntries(Object.keys(changes).map((key) => [key, cloneCardValue(char[key])]));
         const backup = { fields: { ...previous } };
         if (fromForum) backup.syncedAt = readCardUpdates().cards[char.uuid]?.syncedAt || 0;
         const storage = window.RPHubStorage;
         const oldBackup = await storage.getScopedStoredValue('card_backup', char.uuid);
+        const state = readCardUpdates();
+        state.backups ||= [];
+        if (!state.backups.includes(char.uuid)) state.backups.push(char.uuid);
+        saveCardUpdates(state);
         await storage.setScopedStoredValue('card_backup', char.uuid, backup);
         try {
             Object.assign(char, changes);
@@ -239,10 +258,11 @@
         }
         await storage.deleteScopedStoredValue('card_backup', char.uuid);
         const state = readCardUpdates();
+        state.backups = (state.backups || []).filter(id => id !== char.uuid);
         if (Object.hasOwn(backup, 'syncedAt') && state.cards[char.uuid]) {
             state.cards[char.uuid].syncedAt = backup.syncedAt;
-            saveCardUpdates(state);
         }
+        saveCardUpdates(state);
         window.RPHubUI.toast('已回退上一版', { kind: 'success' });
         decorateCharactersView();
     }
@@ -275,9 +295,11 @@
     async function updateFromFile(char, file) {
         const bytes = await file.arrayBuffer(), header = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 8));
         const png = header.length === 8 && header.every((byte, i) => byte === [137, 80, 78, 71, 13, 10, 26, 10][i]);
-        const data = png ? window.RPHubCardUtils.parsePngCharacterData(bytes).data : JSON.parse(new TextDecoder().decode(bytes));
+        let data;
+        try { data = png ? window.RPHubCardUtils.parsePngCharacterData(bytes).data : JSON.parse(new TextDecoder().decode(bytes)); }
+        catch (_) { throw new Error('这个文件不是角色卡'); }
         const name = (data?.data || data)?.name || (data?.data || data)?.char_name;
-        if (typeof name !== 'string' || !name.trim()) throw new Error('文件中没有角色卡数据');
+        if (typeof name !== 'string' || !name.trim()) throw new Error('这个文件不是角色卡');
         const selected = await chooseCardParts();
         if (!selected) return;
         await updateCardInPlace(char, data, png ? bytes : null, selected, false);
@@ -318,9 +340,10 @@
         if (target.busy) return reply({ error: '正在更新，请稍后重试' });
         target.busy = true;
         chooseCardParts().then((selected) => {
-            if (!selected) throw new Error('已取消更新');
-            return updateCardInPlace(char, data, buffer, selected, true);
-        }).then(() => {
+            if (!selected) { reply({ error: '已取消更新' }); return false; }
+            return updateCardInPlace(char, data, buffer, selected, true).then(() => true);
+        }).then((updated) => {
+            if (!updated) return;
             if (pendingCardUpdate === target) pendingCardUpdate = null;
             reply({ name: char.name });
             window.RPHubUI.toast(`已更新「${char.name}」`, { kind: 'success' });
@@ -463,6 +486,7 @@
     function decorateCharactersView() {
         checkCardUpdates().catch(() => { /* 明天再查，或点「检查更新」 */ });
         const chars = getVueProxy()?.characters || [];
+        cleanDeletedCards(chars);
         const forum = chars.some(isForumDownload);
         const count = outdatedCards().length;
         const label = count ? `${count} 张卡可更新` : '检查更新';

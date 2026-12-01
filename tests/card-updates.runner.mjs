@@ -185,7 +185,7 @@ try {
     await choose.waitFor({ state: 'detached' });
     await page.evaluate(() => globalThis.RPH_R2_FLUSH_PERSISTENCE());
     await localPanel.locator('input[type=file]').setInputFiles({ name: 'wrong.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
-    await page.locator('.toast-item', { hasText: '文件中没有角色卡数据' }).waitFor();
+    await page.locator('.toast-item', { hasText: '这个文件不是角色卡' }).waitFor();
     assert.equal(await app("return proxy.characters.find(c => c.uuid === 'xi').description"), '夕的新简介');
     await localPanel.locator('input[type=file]').setInputFiles({ name: 'card.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ name: '夕', description: '本地简介', first_mes: '本地开场', extensions: { rp_hub_ui_templates: [{ name: '状态栏', htmlTemplate: '本地 {{hp}}', initialVariableState: { hp: 100, mp: 50 } }] } })) });
     await choose.waitFor();
