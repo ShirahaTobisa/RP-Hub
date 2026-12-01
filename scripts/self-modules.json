@@ -71,6 +71,9 @@
   "DB/modules/character-voice.js": [
     "src/DB/modules/character-voice.js"
   ],
+  "DB/modules/chat-state.js": [
+    "src/DB/modules/chat-state.js"
+  ],
   "DB/modules/custom-image.js": [
     "src/DB/modules/custom-image.js"
   ],
