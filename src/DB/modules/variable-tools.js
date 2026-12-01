@@ -138,8 +138,10 @@
     }
 
     RPHubSDK.register({
-        id: 'variable-tools', name: '变量工具', version: '1.0.0', requiresApi: 12, hooks: true,
+        id: 'variable-tools', name: '状态栏变量加固', version: '1.0.0', requiresApi: 12, hooks: true,
         init(ctx) {
+            /* @shared/variable-history */
+            installVariableHistoryRewind(ctx);
             ctx.hooks.wrap('applyMainModelUiTemplateUpdates', (next, message, ...args) => {
                 const result = next(message, ...args);
                 if (message?.uiTemplateAnalysisFailure && message.id) {
@@ -154,12 +156,102 @@
                 const match = findFencedUpdate(source);
                 return match ? source.slice(0, match.index).trimEnd() : source;
             });
+            const parsedUpdates = new WeakSet();
             ctx.hooks.wrap('parseUiTemplateUpdates', (next, raw, ...args) => {
-                try { return next(raw, ...args); }
+                let parsed;
+                try { parsed = next(raw, ...args); }
                 catch (error) {
                     if (!(error instanceof SyntaxError)) throw error;
-                    try { return next(repairJson(raw), ...args); }
+                    try { parsed = next(repairJson(raw), ...args); }
                     catch (_) { throw error; }
+                }
+                if (parsed && typeof parsed === 'object') parsedUpdates.add(parsed);
+                return parsed;
+            });
+            ctx.hooks.wrap('normalizeUiTemplateUpdateList', (next, parsed, templates = [], ...args) => {
+                if (!parsed || typeof parsed !== 'object' || !parsedUpdates.has(parsed)) return next(parsed, templates, ...args);
+                try { return next(parsed, templates, ...args); }
+                catch (original) {
+                    const copy = structuredClone(parsed), removed = [];
+                    let error = original;
+                    for (;;) {
+                        const edits = [], touched = new Set();
+                        const issues = String(error.message || '').split('；');
+                        for (const issue of issues) {
+                            const extra = /^第 (\d+) 项包含未定义字段：(.+)$/.exec(issue);
+                            if (extra) {
+                                const item = copy.updates?.[Number(extra[1]) - 1];
+                                for (const key of extra[2].split('、')) {
+                                    if (!item || !Object.hasOwn(item, key) || key === 'id' || key === 'variables') throw original;
+                                    edits.push({ object: item, key, name: key });
+                                }
+                                continue;
+                            }
+                            const invalid = /^模板“(.*?)”(输出了未定义变量|变量类型或结构错误)：(.+)$/.exec(issue);
+                            if (!invalid) throw original;
+                            const matching = templates.filter(template => String(template.name || template.id) === invalid[1]);
+                            if (matching.length !== 1) throw original;
+                            const id = String(matching[0].id);
+                            const updates = copy.updates.filter(update => String(update?.id || (templates.length === 1 ? id : '')).trim() === id);
+                            if (updates.length !== 1) throw original;
+                            for (const path of invalid[3].split('、')) {
+                                const found = [];
+                                function locate(value, current, prefix, parent, key, inArray, hasCurrent, trail) {
+                                    if (prefix === path && parent) {
+                                        const replace = invalid[2] === '变量类型或结构错误' && inArray && hasCurrent;
+                                        found.push({ object: parent, key, value: current, replace, trail, name: path });
+                                        return;
+                                    }
+                                    if (!value || typeof value !== 'object') return;
+                                    for (const [child, nested] of Object.entries(value)) {
+                                        const nextPath = Array.isArray(value) ? (prefix || '$root') + '[' + child + ']' : (prefix ? prefix + '.' + child : child);
+                                        const exists = current != null && Object.hasOwn(Object(current), child);
+                                        locate(nested, exists ? current[child] : undefined, nextPath, value, child,
+                                            inArray || Array.isArray(value), exists, [...trail, [value, child, nested]]);
+                                    }
+                                }
+                                locate(updates[0].variables, matching[0].variableState, '', null, null, false, true, []);
+                                if (found.length !== 1) throw original;
+                                edits.push(found[0]);
+                                if (!found[0].replace) touched.add(updates[0]);
+                            }
+                        }
+                        if (!edits.length) throw original;
+                        const arrayRemovals = new Map();
+                        const remove = (object, key) => {
+                            if (Array.isArray(object)) {
+                                if (!arrayRemovals.has(object)) arrayRemovals.set(object, new Set());
+                                arrayRemovals.get(object).add(Number(key));
+                            } else delete object[key];
+                        };
+                        for (const { object, key, value, replace, name } of edits) {
+                            if (replace) object[key] = value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+                            else remove(object, key);
+                            removed.push(name);
+                        }
+                        for (const { trail = [], replace } of edits) {
+                            if (replace) continue;
+                            for (const [parent, key, child] of [...trail].reverse()) {
+                                if (!child || typeof child !== 'object') continue;
+                                const empty = Array.isArray(child)
+                                    ? child.length === (arrayRemovals.get(child)?.size || 0)
+                                    : Object.keys(child).length === 0;
+                                if (empty) remove(parent, key);
+                            }
+                        }
+                        for (const [array, indices] of arrayRemovals) {
+                            for (const index of [...indices].sort((a, b) => b - a)) array.splice(index, 1);
+                        }
+                        if ([...touched].some(update => !Object.keys(update.variables).length)) throw original;
+                        try {
+                            const result = next(copy, templates, ...args);
+                            ctx.ui.toast('已跳过无效字段：' + [...new Set(removed)].join('、'), { kind: 'info' });
+                            return result;
+                        } catch (nextError) {
+                            if (nextError.message === error.message) throw original;
+                            error = nextError;
+                        }
+                    }
                 }
             });
             ctx.hooks.wrap('applyUiTemplateUpdateListToTemplate', (next, template, ...args) => {
@@ -172,9 +264,21 @@
                 return result;
             });
             ctx.hooks.wrap('renderUiTemplateHtml', (next, template, ...args) => next(conditionalTemplate(template || {}), ...args));
+            let recalculation = null;
             ctx.hooks.wrap('attachUiTemplateBlocksToLastAssistant', (next, options, ...args) => {
+                if (recalculation && options?.targetMessageId === recalculation.message.id) {
+                    recalculation.restore(options.excludeTemplateIds || new Set());
+                    recalculation.attached = true;
+                }
                 if (!options?.excludeTemplateIds?.size) return next(options, ...args);
                 return next({ ...options, excludeTemplateIds: new Set() }, ...args);
+            });
+            ctx.hooks.wrap('abortConversationBackgroundWork', (next, ...args) => {
+                if (recalculation && !recalculation.cancelled) {
+                    if (!recalculation.attached) recalculation.restoreAll();
+                    recalculation.cancelled = true;
+                }
+                return next(...args);
             });
 
             ctx.app.watch(() => {
@@ -196,8 +300,36 @@
                     return ctx.ui.toast('请先选择聊天模型', { kind: 'info' });
                 }
                 running = true;
+                let job = null;
                 try {
-                    const lastMessage = (ctx.app.get('chatHistory') || []).findLast(message => message?.role === 'assistant');
+                    const history = ctx.app.get('chatHistory') || [];
+                    const index = history.findLastIndex(message => message?.role === 'assistant');
+                    const lastMessage = history[index];
+                    const turn = index < 0 ? null : ctx.hooks.call('getAssistantTurnAtIndex', index);
+                    if (!Number.isFinite(turn) || turn < 1) return ctx.ui.toast('暂无可重算的回复', { kind: 'info' });
+                    const templates = ctx.app.get('currentUiTemplates') || [];
+                    const active = new Set(ctx.app.get('activeUiTemplates') || []);
+                    const records = templates.map(template => ({ template, logs: (template.changeLog || []).filter(log => (log.turn || 0) >= turn), restored: false }));
+                    const blocks = history.map(message => [message, message?.uiTemplateBlocks]).filter(([, value]) => value);
+                    const restore = ids => records.forEach(record => {
+                        if (record.restored || !ids.has(record.template.id)) return;
+                        for (const log of [...record.logs].reverse()) {
+                            for (const [key, change] of Object.entries(log.changes || {})) {
+                                if (change && Object.hasOwn(change, 'to')) {
+                                    record.template.variableState = ctx.hooks.call('setUiTemplateValue', record.template.variableState, key, change.to);
+                                }
+                            }
+                        }
+                        record.template.changeLog = record.logs.concat(record.template.changeLog || []);
+                        record.restored = true;
+                    });
+                    job = recalculation = { message: lastMessage, restore, attached: false, cancelled: false,
+                        restoreAll() {
+                            restore(new Set(records.map(record => record.template.id)));
+                            for (const [message, value] of blocks) message.uiTemplateBlocks = value;
+                        } };
+                    ctx.hooks.call('pruneUiTemplateChangesFromTurn', turn);
+                    restore(new Set(records.filter(record => !active.has(record.template)).map(record => record.template.id)));
                     const raw = Vue.toRaw(settings), previous = raw.uiTemplateModel;
                     let pending;
                     try {
@@ -208,19 +340,28 @@
                         raw.uiTemplateModel = previous;
                     }
                     const ok = await pending;
+                    if (job.cancelled) return;
                     const status = ctx.app.get('uiTemplateUpdateStatus');
+                    if (!job.attached) job.restoreAll();
+                    job.finalized = true;
+                    if (recalculation === job) recalculation = null;
+                    const currentLast = (ctx.app.get('chatHistory') || []).findLast(message => message?.role === 'assistant');
+                    if (ok && (status?.state === 'success' || status?.state === 'skipped')
+                        && lastMessage && currentLast === lastMessage && lastMessage.uiTemplateAnalysisFailure) {
+                        delete lastMessage.uiTemplateAnalysisFailure;
+                    }
+                    await ctx.hooks.call('saveConversationMutationNow', { saveTemplateRuntime: true });
                     if (ok && (status?.state === 'success' || status?.state === 'skipped')) {
-                        const currentLast = (ctx.app.get('chatHistory') || []).findLast(message => message?.role === 'assistant');
-                        if (lastMessage && currentLast === lastMessage && lastMessage.uiTemplateAnalysisFailure) {
-                            delete lastMessage.uiTemplateAnalysisFailure;
-                            await ctx.app.saveChatHistory();
-                        }
                         ctx.ui.toast(status.state === 'skipped' ? '变量无变化' : '变量已更新', { kind: 'success' });
                     }
                     else if (status?.state !== 'error') ctx.ui.toast(status?.message || '变量未更新', { kind: 'info' });
                 } catch (error) {
+                    if (job && !job.cancelled && !job.finalized) {
+                        if (!job.attached) job.restoreAll();
+                        await ctx.hooks.call('saveConversationMutationNow', { saveTemplateRuntime: true });
+                    }
                     ctx.ui.toast('重算失败：' + error.message, { kind: 'error' });
-                } finally { running = false; }
+                } finally { if (recalculation === job) recalculation = null; running = false; }
             } });
         }
     });

@@ -21,8 +21,8 @@ try {
     await page.evaluate(async base => {
         localStorage.setItem('roleplay_hub_update_id', '9999999990');
         localStorage.setItem('rp_hub_workshop_modules_v1', JSON.stringify([{ id: 'variable-tools', url: base + '/DB/modules/variable-tools.js', enabled: true, hooks: true }]));
-        const initial = { hp: 10, note: '原值', empty: [], items: [{ name: '<甲>', alive: true }, { name: '乙', alive: false }] };
-        const template = { id: 'status', name: '状态栏', enabled: true, scope: 'character', initialVariableState: initial, variableState: initial, changeLog: [],
+        const initial = { hp: 10, coins: 0, note: '原值', stats: { hp: 4, mp: 5 }, empty: [], items: [{ name: '<甲>', alive: true }, { name: '乙', alive: false }] };
+        const template = { id: 'status', name: '状态栏', enabled: true, scope: 'character', initialVariableState: initial, variableState: { ...initial, coins: 70 }, changeLog: [],
             htmlTemplate: '<p>{{#if hp}}有体力{{#unless empty}}／空背包{{/unless}}{{else}}无体力{{/if}}</p><p>{{#each items as item}}{{#if item.alive}}{{item.name}}:{{hp}}{{else}}已离开{{/if}}{{/each}}</p><pre>{{root}}</pre>' };
         const char = { uuid: 'variable-card', name: '变量验收', first_mes: '门开着。', uiTemplates: [template], worldInfo: [], regexScripts: [] };
         const user = { uuid: 'u', name: '用户', person: 'second' }, db = await fixture.db();
@@ -60,7 +60,38 @@ try {
     assert.equal(await page.evaluate(() => vm().settings.uiTemplateModel), '');
     assert.equal(await page.evaluate(() => !!vm().chatHistory.at(-1).uiTemplateAnalysisFailure), false);
     assert.equal(requests.length, 3); assert.equal(requests[2].model, 'fixture');
+    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').click();
+    await page.waitForFunction(() => vm().uiTemplateUpdateStatus.state !== 'running');
+    assert.equal((await state()).hp, 8);
+    assert.equal((await state()).coins, 70);
+    assert.match(JSON.stringify(requests[3].messages), /\\"hp\\": 9/, 'recalculation removes the current turn before asking again');
     console.log('PASS invalid output keeps previous state; one-click recalculation uses the main model without changing settings or retaining stale failure');
+
+    reply = '字段部分写错。\n<ui_template_updates>{"hp":"错类型","note":"有效的新值","stats":{"hp":"坏"},"extra":1}</ui_template_updates>';
+    await send('再看一眼');
+    assert.equal((await state()).hp, 8); assert.equal((await state()).note, '有效的新值');
+    assert.deepEqual((await state()).stats, { hp: 4, mp: 5 });
+    assert.equal((await state()).extra, undefined);
+    await page.locator('.toast-item').filter({ hasText: /跳过/ }).waitFor();
+    const beforeFailedRecalculation = await state();
+    reply = '{"hp":"错类型"}';
+    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').click();
+    await page.waitForFunction(() => vm().uiTemplateUpdateStatus.state === 'error');
+    assert.deepEqual(await state(), beforeFailedRecalculation);
+    const repaired = await page.evaluate(() => {
+        const utils = RPHubUiTemplateUtils;
+        const template = { id: 'array', initialVariableState: [{ hp: 1 }, { hp: 2 }], variableState: [{ hp: 1 }, { hp: 2 }], changeLog: [] };
+        const parsed = utils.parseUiTemplateUpdates('[{"hp":5},{"hp":"坏"},{"hp":"坏"}]', [template]);
+        utils.applyUiTemplateUpdateListToTemplate(template, utils.normalizeUiTemplateUpdateList(parsed, [template]));
+        const rewind = { variableState: { energy: 42, bag: { bonus: 2 } }, changeLog: [{ id: 'new', changes: { 'bag.bonus': { to: 2 } } }] };
+        variableToolsTestCtx.hooks.call('rebuildUiTemplateStateFromLogs', rewind, []);
+        let editorRejected = false;
+        try { utils.normalizeUiTemplateUpdateList({ updates: [{ id: 'array', variables: [{ hp: '坏' }] }] }, [template]); }
+        catch (_) { editorRejected = true; }
+        return { array: template.variableState, energy: rewind.variableState.energy, bagKeys: Object.keys(rewind.variableState.bag), editorRejected };
+    });
+    assert.deepEqual(repaired, { array: [{ hp: 5 }, { hp: 2 }], energy: 42, bagKeys: [], editorRejected: true });
+    console.log('PASS invalid fields alone are skipped; valid fields update and older values outside retained history survive recalculation');
 
     const history = await page.evaluate(() => {
         const template = vm().activeUiTemplates[0];
