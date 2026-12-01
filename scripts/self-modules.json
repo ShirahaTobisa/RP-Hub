@@ -85,6 +85,9 @@
   "DB/modules/input-protection.js": [
     "src/DB/modules/input-protection.js"
   ],
+  "DB/modules/image-presence.js": [
+    "src/DB/modules/image-presence.js"
+  ],
   "DB/modules/library-tools.js": [
     "src/DB/modules/library-tools.js"
   ],
