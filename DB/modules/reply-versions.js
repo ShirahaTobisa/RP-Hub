@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 RPHubSDK.register({
-    id: 'reply-versions', name: '回复版本', version: '1.0.0', requiresApi: 10, hooks: true,
+    id: 'reply-versions', name: '重抽多版本', version: '1.0.0', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
                 function installVariableHistoryRewind(ctx) {
@@ -196,13 +196,9 @@ RPHubSDK.register({
                                 record.messageId = messageId;
                                 try { await store(job.key, record); }
                                 catch (error) {
-                                    if (scope() === job.key && last()?.id === messageId && history().length - 1 === job.index) {
-                                        ctx.hooks.call('abortConversationBackgroundWork');
-                                        applySnapshot(job.snapshot, job.turn, job.id, job.index);
-                                        await saveNative();
-                                        patrol();
-                                    }
-                                    throw error;
+                                    ctx.log('旧版本未能保留', error);
+                                    ctx.ui.toast('旧版本未能保留');
+                                    return;
                                 }
                                 if (scope() === job.key && last()?.id === messageId) { current = record; currentScope = job.key; }
                             } else {
@@ -210,7 +206,7 @@ RPHubSDK.register({
                                 applySnapshot(job.snapshot, job.turn, job.id, job.index);
                                 await saveNative();
                                 patrol();
-                                ctx.ui.toast('重新生成失败，已恢复原回复');
+                                ctx.ui.toast('没有生成新回复，已恢复原来那版');
                             }
                         }
                     } catch (error) { report(error); }

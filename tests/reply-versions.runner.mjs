@@ -96,7 +96,7 @@ try {
     assert.deepEqual(await read(), selected);
     await page.locator('.app-nav-trigger:visible').first().click();
     await page.locator('[data-rph-workshop-manager-entry]').click();
-    await page.locator('[data-rph-workshop-module-row]').filter({ hasText: '回复版本' }).locator('[data-rph-workshop-uninstall]').click();
+    await page.locator('[data-rph-workshop-module-row]').filter({ hasText: '重抽多版本' }).locator('[data-rph-workshop-uninstall]').click();
     await page.getByText('插件已卸载，刷新后生效', { exact: true }).waitFor();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('[data-rph-workshop-composer-button="variable-tools"]').waitFor({ timeout: 45000 });
