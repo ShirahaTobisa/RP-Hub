@@ -2,7 +2,7 @@
 (() => {
     'use strict';
     RPHubSDK.register({
-        id: 'input-protection', name: '发送内容保护', version: '1.0.0', requiresApi: 4,
+        id: 'input-protection', name: '发送内容保护', version: '1.0.1', requiresApi: 4,
         init(ctx) {
             let enabled = ctx.storage.get('enabled') === '1', warned = false;
             const refresh = () => {
@@ -14,7 +14,7 @@
                 enabled = !enabled;
                 ctx.storage.set('enabled', enabled ? '1' : '0');
                 refresh();
-                ctx.ui.toast(`发送内容保护已${enabled ? '开启' : '关闭'}`);
+                ctx.ui.toast(`发送内容保护已${enabled ? '开启' : '关闭'}`, { kind: 'success' });
             } });
             refresh();
             ctx.requests.onChat(({ messages }) => {

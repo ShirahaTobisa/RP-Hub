@@ -151,3 +151,10 @@ export async function initializeFixture(page) {
         };
     });
 }
+
+// 输入区各插件的按钮收在「插件」菜单里：先点开菜单（已经开着就不用），再点里面那一项。
+export async function clickComposerButton(page, id) {
+    const item = page.locator(`[data-rph-workshop-composer-button="${id}"]`);
+    if (!await item.isVisible()) await page.locator('[data-rph-workshop-composer-menu]').click();
+    await item.click();
+}

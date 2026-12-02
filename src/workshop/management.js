@@ -68,7 +68,7 @@
         state.managementBody = body;
         renderPluginLauncher(body);
 
-        const addRow = element('div', 'rph-ui-inline');
+        const addRow = element('div', 'rph-ui-inline rph-ui-wrap');
         const input = element('input', 'rph-ui-input');
         input.type = 'url';
         input.placeholder = '输入插件地址';
@@ -97,7 +97,7 @@
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
-        body.append(addRow, element('p', 'rph-ui-muted', '也可以导入油猴脚本。脚本访问别的网站被浏览器拦住时，会尝试通过站点转发，请先登录同步。'));
+        body.append(addRow);
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);

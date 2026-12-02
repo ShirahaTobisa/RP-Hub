@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）。扩展字段沿用 MyRP 的聊天文件格式。
 RPHubSDK.register({
-    id: 'chat-state', name: '聊天完整导入导出', version: '1.0.0', requiresApi: 10, hooks: true,
+    id: 'chat-state', name: '聊天完整导入导出', version: '1.0.1', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         const clone = value => JSON.parse(JSON.stringify(value));
@@ -72,7 +72,7 @@ RPHubSDK.register({
             event.target.value = '';
             ctx.app.set('showAddCharacterMenu', false);
             const char = ctx.app.get('currentCharacter');
-            if (!char?.uuid) { ctx.ui.toast('请先选择一个角色才能导入聊天记录'); return; }
+            if (!char?.uuid) { ctx.ui.toast('请先选择一个角色才能导入聊天记录', { kind: 'info' }); return; }
             try {
                 if (Number(manifest.version) !== 1 || !Array.isArray(manifest.branches) || !manifest.branches.length) throw new Error('分支聊天格式不完整或版本不支持');
                 const byId = new Map();
@@ -126,8 +126,8 @@ RPHubSDK.register({
                 call('clearStoryBranchTransientContext');
                 ctx.app.set('currentView', 'chat');
                 await call('scrollChatToBottom');
-                ctx.ui.toast(`已导入 ${branches.length} 个分支，恢复记忆和状态栏数值`);
-                if (missing.size) ctx.ui.toast('没有对应的状态栏模板：' + [...missing].join('、'));
+                ctx.ui.toast(`已导入 ${branches.length} 个分支，恢复记忆和状态栏数值`, { kind: 'success' });
+                if (missing.size) ctx.ui.toast('没有对应的状态栏模板：' + [...missing].join('、'), { kind: 'warning' });
             } catch (error) { ctx.log('聊天导入失败', error); ctx.ui.toast('聊天导入失败：' + error.message); }
         });
     }

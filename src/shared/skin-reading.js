@@ -6,6 +6,7 @@ let chatRoot = null;
 let cardScheduled = false, cardFull = false, paintingRow = null;
 const dirtyCards = new Set();
 const cardKey = () => String(ctx.app.get('currentCharacter')?.uuid || ctx.app.get('currentCharacter')?.id || '');
+const CARD_MODES = [['auto', '自动'], ['on', '开启'], ['off', '关闭']];
 function cardModes() { try { return JSON.parse(setting('card-night', '{}')) || {}; } catch (_) { return {}; } }
 function cardMode() { return cardModes()[cardKey()] || 'auto'; }
 function saveCardMode(mode) {
@@ -111,18 +112,23 @@ function scheduleCards(rows) {
 function ensureCardControl() {
     const panel = chatRoot?.querySelector('#chat-quick-panel');
     if (!panel || !cardKey()) return;
-    const existing = panel.querySelector('[data-card-night]');
-    if (existing) { existing.value = cardMode(); return; }
-    const label = document.createElement('label');
-    label.className = 'rph-card-night';
-    label.textContent = '当前角色夜间卡片 ';
-    const select = document.createElement('select');
-    select.dataset.cardNight = '';
-    for (const [value, name] of [['auto', '自动'], ['on', '开启'], ['off', '关闭']]) select.add(new Option(name, value));
-    select.value = cardMode();
-    select.addEventListener('change', () => saveCardMode(select.value));
-    label.appendChild(select);
-    panel.appendChild(label);
+    // 一行的样子照面板里官方的「流式输出」那几行，三选一用官方的分段切换条，点一下就切。
+    let row = panel.querySelector('.rph-card-night');
+    if (!row) {
+        row = document.createElement('div');
+        row.className = 'rph-card-night flex items-center justify-between gap-1.5 rounded-xl bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-600 whitespace-nowrap';
+        row.innerHTML = '<span>当前角色夜间卡片</span><div class="segmented-switch segmented-switch--compact segmented-switch--three"><div class="segmented-switch__indicator"></div></div>';
+        for (const [value, name] of CARD_MODES) {
+            const option = Object.assign(document.createElement('button'), { type: 'button', className: 'segmented-switch__option', textContent: name });
+            option.dataset.cardNight = value;
+            option.addEventListener('click', () => { saveCardMode(value); ensureCardControl(); });
+            row.lastChild.appendChild(option);
+        }
+        panel.appendChild(row);
+    }
+    const mode = cardMode();
+    row.querySelector('.segmented-switch__indicator').className = 'segmented-switch__indicator' + ['', ' is-position-2', ' is-position-3'][CARD_MODES.findIndex(([value]) => value === mode)];
+    for (const option of row.querySelectorAll('[data-card-night]')) option.classList.toggle('is-active', option.dataset.cardNight === mode);
 }
 function watchCards() {
     chatRoot = document.querySelector('.chat-view-root');
@@ -136,6 +142,6 @@ function readingCss() {
     const font = fonts[setting('reading-font')];
     return [size >= 10 && size <= 24 ? `.chat-view-root .markdown-body{font-size:${size}px!important}` : '',
         font ? `.chat-view-root .markdown-body,.chat-view-root .markdown-body :not(code):not(pre){font-family:${font}!important}` : '',
-        scale >= 80 && scale <= 120 ? `#app{zoom:${scale / 100};height:calc(var(--app-visual-height) / ${scale / 100})!important}@media(max-width:767px){#app .island-toolbar{flex-wrap:wrap;justify-content:flex-end}#app .island-toolbar>div:first-child{margin-right:auto}#app :has(> #chat-quick-panel){width:min(22rem,calc(100vw / ${scale / 100} - 3rem))!important;max-width:calc(100vw / ${scale / 100} - 1.5rem)!important;max-height:calc(100dvh / ${scale / 100} - 8rem)!important}}` : '',
+        scale >= 80 && scale <= 120 ? `#app{zoom:${scale / 100};height:calc(var(--app-visual-height) / ${scale / 100})!important}@media(max-width:767px){#app .island-toolbar{flex-wrap:wrap;justify-content:flex-end}#app .island-toolbar>div:first-child{margin-right:auto}#app .message-action-bar{max-width:calc(100vw / ${scale / 100} - 3.5rem)}#app :has(> #chat-quick-panel){width:min(22rem,calc(100vw / ${scale / 100} - 3rem))!important;max-width:calc(100vw / ${scale / 100} - 1.5rem)!important;max-height:calc(100dvh / ${scale / 100} - 8rem)!important}}` : '',
         root.dataset.appTheme === 'dark' ? CARD_FILTER_CSS : ''].filter(Boolean).join('\n');
 }

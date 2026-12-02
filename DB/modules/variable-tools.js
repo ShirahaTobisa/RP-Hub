@@ -287,7 +287,7 @@
     }
 
     RPHubSDK.register({
-        id: 'variable-tools', name: '状态栏变量加固', version: '1.1.0', requiresApi: 12, hooks: true,
+        id: 'variable-tools', name: '状态栏变量加固', version: '1.1.1', requiresApi: 12, hooks: true,
         init(ctx) {
                     function installVariableHistoryRewind(ctx) {
             ctx.hooks.wrap('rebuildUiTemplateStateFromLogs', (_next, template, remaining) => {
@@ -446,7 +446,7 @@
                 const status = ctx.app.get('uiTemplateUpdateStatus');
                 return status?.state === 'error' ? `${status.targetMessageId || ''}:${status.message || ''}` : '';
             }, failure => {
-                if (failure) ctx.ui.toast('变量分析未完成，未能更新的模板保留上一轮。可点「重算变量」。', { kind: 'error' });
+                if (failure) ctx.ui.toast('变量分析未完成，未能更新的模板保留上一轮。可在「插件」菜单里点「重算变量」。', { kind: 'error' });
             });
             let running = false;
             ctx.ui.addComposerButton({ label: '重算变量', text: '重算', async onClick() {

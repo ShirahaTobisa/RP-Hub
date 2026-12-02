@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 RPHubSDK.register({
-    id: 'reading-tools', name: '阅读工具', version: '1.0.0', requiresApi: 10, hooks: true,
+    id: 'reading-tools', name: '阅读工具', version: '1.0.1', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         const history = () => ctx.app.get('chatHistory') || [];
@@ -18,9 +18,23 @@ RPHubSDK.register({
                 const items = await load();
                 change(items);
                 await ctx.data.set('favorites', items);
+                paintStars(items);
             });
             return saves;
         };
+        // 收藏过的消息，星形填实。认消息用「角色、分支、消息编号」，老消息没有编号时用楼层。
+        const marked = new Set();
+        const markKey = (item) => `${item.characterId}|${item.branchId}|${item.messageId || item.index}`;
+        const paintStar = (row, star = row.querySelector('.rph-reading-favorite button')) => {
+            const index = Number(row.dataset.chatIndex);
+            star?.setAttribute('aria-pressed', String(marked.has(markKey({ characterId: character()?.uuid, branchId: branch(), messageId: history()[index]?.id, index }))));
+        };
+        const paintStars = (items) => {
+            marked.clear();
+            for (const item of items) marked.add(markKey(item));
+            for (const row of rows.keys()) paintStar(row);
+        };
+        load().then(paintStars).catch(() => { /* 读不到就都按没收藏显示 */ });
         const time = () => elapsed + (started ? Date.now() - started : 0);
         function saveTime() {
             elapsed = time();
@@ -38,9 +52,11 @@ RPHubSDK.register({
         ctx.ui.addStyle(`
             ::highlight(rph-reading-result){background:#ffe36a;color:#222}
             .rph-reading-target{outline:3px solid #eab308;outline-offset:4px}
-            .rph-reading-list{display:grid;gap:.5rem;margin:.75rem 0}
+            .rph-reading-list{display:grid;gap:.5rem}
+            .rph-reading-content{display:grid;gap:.6rem;margin:.9rem 0}
             .rph-reading-item{display:block;text-align:left;width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
             .rph-reading-favorite{display:inline-flex}
+            .rph-reading-favorite [aria-pressed="true"] svg{fill:currentColor}
             .rph-reading-save{display:inline-flex;vertical-align:bottom}
             .rph-reading-image{max-width:100%;max-height:70vh;object-fit:contain;margin:auto}
         `);
@@ -122,25 +138,37 @@ RPHubSDK.register({
             el.type = 'button'; el.className = className; el.textContent = label; el.onclick = action;
             return el;
         }
-        async function favorite(index, text) {
+        async function favorite(index, picked) {
             const message = history()[index], card = character();
+            const text = picked || String(message?.content || '');
             if (!message || !card || !text.trim()) return ctx.ui.toast('没有可收藏的文字', { kind: 'info' });
             const item = { id: crypto.randomUUID(), characterId: card.uuid, characterName: card.name || '', branchId: branch(), branchName: ctx.app.get('currentStoryBranch')?.name || (branch() === 'main' ? '主线' : '未命名分支'), messageId: message.id || '', index, text, createdAt: Date.now() };
-            try { await update((items) => items.unshift(item)); ctx.ui.toast('已收藏', { kind: 'success' }); }
-            catch (error) { ctx.log('收藏保存失败', error); ctx.ui.toast('收藏保存失败'); }
+            let added = true;
+            try {
+                // 没选文字：星是空的就收藏整条，是实心的就取消这条消息的全部收藏。选了文字：只收藏或取消选中的那段。
+                await update((items) => {
+                    const same = (entry) => markKey(entry) === markKey(item) && (!picked || entry.text === picked);
+                    added = !items.some(same);
+                    if (added) items.unshift(item); else items.splice(0, items.length, ...items.filter((entry) => !same(entry)));
+                });
+                ctx.ui.toast(added ? '已收藏' : '已取消收藏', { kind: added ? 'success' : 'info' });
+            } catch (error) { ctx.log('收藏保存失败', error); ctx.ui.toast('收藏保存失败'); }
         }
         function decorate(row) {
             if (rows.has(row)) return;
             const attachment = ctx.ui.attach({ anchor: () => row.isConnected ? row.querySelector('.message-action-bar') : null, position: 'append', render(node) {
                 node.className = 'rph-reading-favorite';
-                const el = button('收藏', () => {
+                const el = button('', () => {
                     const selection = window.getSelection();
                     const text = selection && !selection.isCollapsed && row.contains(selection.anchorNode) && row.contains(selection.focusNode) ? selection.toString() : '';
-                    const index = Number(row.dataset.chatIndex);
-                    favorite(index, text || String(history()[index]?.content || ''));
+                    favorite(Number(row.dataset.chatIndex), text);
                 }, 'message-action-button');
-                el.title = '收藏选中文字或整楼';
+                // 操作栏里每格只有图标那么宽，放文字会被挤成竖排，所以和官方按钮一样用图标。
+                el.innerHTML = '<svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"></path></svg>';
+                el.setAttribute('aria-label', '收藏');
+                el.title = '收藏选中文字或整条消息';
                 el.addEventListener('mousedown', (event) => event.preventDefault());
+                paintStar(row, el);
                 node.append(el);
             }});
             rows.set(row, attachment);
@@ -150,6 +178,7 @@ RPHubSDK.register({
             for (const [image, attachment] of images) if (!image.isConnected) { attachment.remove(); images.delete(image); }
             dirtyRows.forEach((row) => {
                 decorate(row);
+                paintStar(row);
                 row.querySelectorAll('.message-content-wrapper img').forEach((image) => {
                     if (images.has(image)) return;
                     images.set(image, ctx.ui.attach({ anchor: () => image.isConnected ? image : null, position: 'after', render(node) {
@@ -190,53 +219,64 @@ RPHubSDK.register({
             }});
         }, true);
         function openPanel(tab = 'search') {
-            ctx.ui.openPanel({ title: '阅读工具', render(body) {
-                const tabs = document.createElement('div'); tabs.className = 'rph-ui-actions';
-                const content = document.createElement('div');
-                const searchTab = button('搜索', () => renderSearch());
-                const favoriteTab = button('收藏', () => renderFavorites());
+            ctx.ui.openPanel({ title: '搜索与收藏', render(body) {
+                // 两个页签用官方的两段切换条，选中哪个一眼能看出来。
+                const tabs = document.createElement('div'); tabs.className = 'segmented-switch';
+                const indicator = document.createElement('span'); indicator.className = 'segmented-switch__indicator';
+                const content = document.createElement('div'); content.className = 'rph-reading-content';
+                const searchTab = button('搜索', () => renderSearch(), 'segmented-switch__option');
+                const favoriteTab = button('收藏', () => renderFavorites(), 'segmented-switch__option');
                 const clock = document.createElement('p'); clock.className = 'rph-ui-muted'; clock.textContent = `累计游玩：${duration()}`;
-                tabs.append(searchTab, favoriteTab); body.append(tabs, clock, content);
+                const mark = (favorites) => { indicator.classList.toggle('is-right', favorites); searchTab.classList.toggle('is-active', !favorites); favoriteTab.classList.toggle('is-active', favorites); };
+                tabs.append(indicator, searchTab, favoriteTab); body.append(tabs, content, clock);
                 function renderSearch() {
+                    mark(false);
                     content.replaceChildren();
                     const input = document.createElement('input'); input.className = 'rph-ui-input'; input.placeholder = '搜索当前聊天'; input.value = query;
                     const count = document.createElement('p'); count.className = 'rph-ui-muted';
                     const actions = document.createElement('div'); actions.className = 'rph-ui-actions';
                     const list = document.createElement('div'); list.className = 'rph-reading-list';
+                    const previous = button('上一处', () => move(-1)), next = button('下一处', () => move(1));
                     const paint = () => {
                         if (!content.isConnected || !input.isConnected) return;
+                        count.hidden = !query;
+                        previous.disabled = next.disabled = !results.length;
                         count.textContent = `找到 ${results.length} 处${selected >= 0 ? `，当前 ${selected + 1}` : ''}`;
                         list.replaceChildren();
                         results.forEach((result) => list.append(button(`第 ${result.index + 1} 楼：${result.snippet}`, () => jump(result), 'modal-secondary-button rph-ui-button rph-reading-item')));
                     };
                     input.oninput = () => { query = input.value.trim(); clearHighlight(); find(false); paint(); };
                     const move = (step) => { find(); if (!results.length) { paint(); return; } selected = selected < 0 ? (step > 0 ? 0 : results.length - 1) : (selected + step + results.length) % results.length; jump(results[selected]); };
-                    actions.append(button('上一处', () => move(-1)), button('下一处', () => move(1)));
+                    actions.append(previous, next);
                     content.append(input, count, actions, list);
                     repaintSearch = () => { if (input.closest('[data-rph-workshop-panel]') && input.getClientRects().length) { find(); paint(); } };
                     find(); paint();
                 }
                 async function renderFavorites() {
+                    mark(true);
                     repaintSearch = null;
                     content.replaceChildren();
                     const list = document.createElement('div'); list.className = 'rph-reading-list'; content.append(list);
                     try {
                         await saves; const items = await load();
-                        if (!items.length) { list.textContent = '暂无收藏'; return; }
+                        if (!items.length) { const empty = document.createElement('p'); empty.className = 'rph-ui-empty'; empty.textContent = '暂无收藏'; list.append(empty); return; }
                         for (const item of items) {
-                            const box = document.createElement('div'); box.className = 'rph-ui-field';
+                            // 一条收藏一行：左边是出处和文字，右边是删除（项目里现成的列表行样式）。
+                            const box = document.createElement('div'); box.className = 'rph-ui-row';
+                            const main = document.createElement('div'); main.className = 'rph-ui-row-main';
+                            const actions = document.createElement('div'); actions.className = 'rph-ui-row-actions';
                             const branchName = item.branchName || (ctx.app.get('storyBranches') || []).find((entry) => entry.id === item.branchId)?.name || (item.branchId === 'main' ? '主线' : '未知分支');
                             const meta = document.createElement('p'); meta.className = 'rph-ui-muted'; meta.textContent = `${item.characterName} · ${branchName} · 第 ${item.index + 1} 楼`;
                             const text = document.createElement('p'); text.style.whiteSpace = 'pre-wrap'; text.style.overflowWrap = 'anywhere'; text.textContent = item.text;
                             const remove = button('删除', async () => { await update((all) => { const index = all.findIndex((entry) => entry.id === item.id); if (index >= 0) all.splice(index, 1); }); renderFavorites(); });
-                            box.append(meta, text, remove); list.append(box);
+                            main.append(meta, text); actions.append(remove); box.append(main, actions); list.append(box);
                         }
                     } catch (error) { ctx.log('收藏读取失败', error); list.textContent = '收藏读取失败'; }
                 }
                 if (tab === 'favorites') renderFavorites(); else renderSearch();
             }});
         }
-        ctx.ui.addComposerButton({ label: '搜索聊天', text: '搜索', onClick: () => openPanel('search') });
-        ctx.ui.addSidebarEntry({ label: '阅读工具', onClick: () => openPanel('favorites') });
+        ctx.ui.addComposerButton({ label: '搜索与收藏', text: '搜索', onClick: () => openPanel('search') });
+        ctx.ui.addSidebarEntry({ label: '搜索与收藏', onClick: () => openPanel('favorites') });
     }
 });

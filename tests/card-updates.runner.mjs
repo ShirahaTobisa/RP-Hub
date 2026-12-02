@@ -137,7 +137,7 @@ try {
     const firstImport = plazaImport('update-1');
     await choose.waitFor();
     assert.equal(await choose.locator('[data-card-part]:checked').count(), 6);
-    await choose.locator('[data-card-part="greeting"]').uncheck();
+    await choose.locator('[data-card-part="greeting"] + .settings-toggle').click();
     await choose.getByRole('button', { name: '更新', exact: true }).click();
     assert.deepEqual(await firstImport, { type: 'RPHUB_IMPORT_RESULT', requestId: 'update-1', name: '夕' });
     const updated = await app(`const char = proxy.characters.find((item) => item.uuid === 'xi');
@@ -180,7 +180,7 @@ try {
     await updates(1).waitFor();
     await localPanel.locator('input[type=file]').setInputFiles({ name: 'card.png', mimeType: 'image/png', buffer: newVersion });
     await choose.waitFor();
-    await choose.locator('[data-card-part="greeting"]').uncheck();
+    await choose.locator('[data-card-part="greeting"] + .settings-toggle').click();
     await choose.getByRole('button', { name: '更新', exact: true }).click();
     await choose.waitFor({ state: 'detached' });
     await page.evaluate(() => globalThis.RPH_R2_FLUSH_PERSISTENCE());
@@ -258,9 +258,9 @@ try {
     await rows.nth(1).waitFor();
     assert.deepEqual(await rows.locator('.rph-ui-row-main > div:first-child').allTextContents(), ['夕', '夕']);
     assert.match(await rows.first().locator('.rph-ui-muted').textContent(), /^万相广场 \d+月\d+日更新$/);
-    await page.getByText('只看有更新的卡').locator('input').uncheck();
+    await page.getByText('只看有更新的卡').locator('.settings-toggle').click();
     assert.equal(await rows.count(), 7, 'the list can also show all cards');
-    await page.getByText('只看有更新的卡').locator('input').check();
+    await page.getByText('只看有更新的卡').locator('.settings-toggle').click();
     await rows.first().getByRole('button', { name: '忽略' }).click();
     assert.equal(await rows.count(), 1, 'the ignored version is hidden');
     await closeList();

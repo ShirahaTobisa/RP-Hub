@@ -3,6 +3,7 @@
     'use strict';
         // 把原生下拉框换成 RPH 自己的下拉框（展开的列表、深色模式都和原生设置页一样）。值还在隐藏的 <select> 里，
     // 别的代码照旧读写 .value、监听 change；选项或选中项变了会自己跟上。页面没有这个组件（旧版 RPH）时保持原生下拉框。
+    // 按钮带两个样式类：放在官方设置页里时 settings-control 生效，和旁边官方的下拉框一个样子；放在插件面板里时用 rph-ui-input。
     function styledSelect(select) {
         const Component = window.RPHubCustomSelect;
         const Vue = globalThis.Vue;
@@ -15,7 +16,7 @@
         const host = document.createElement('div');
         const app = Vue.createApp({
             render: () => Vue.h(Component, {
-                modelValue: view.value, options: view.options, buttonClass: 'rph-ui-input', menuClass: 'text-sm',
+                modelValue: view.value, options: view.options, buttonClass: 'settings-control rph-ui-input', menuClass: 'text-sm',
                 'onUpdate:modelValue': (value) => {
                     select.value = value;
                     sync();
@@ -44,7 +45,7 @@
         pov: '特别提示：user或主角参与画面时，以第一视角表现，不展示其脸部和头部，并将第一视角相关提示词作为Character Prompt添加。'
     };
     RPHubSDK.register({
-        id: 'image-presence', name: '生图主角出镜', version: '1.0.0', requiresApi: 10,
+        id: 'image-presence', name: '生图主角出镜', version: '1.0.1', requiresApi: 10,
         init(ctx) {
             const saved = ctx.storage.get('mode');
             let mode = Object.hasOwn(prompts, saved) ? saved : 'natural';

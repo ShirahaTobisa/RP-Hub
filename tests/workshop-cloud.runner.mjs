@@ -35,6 +35,7 @@ const isPublicScript = request => request.resourceType() === 'script'
     && ['cdn.tailwindcss.com', 'unpkg.com', 'cdn.jsdelivr.net'].includes(new URL(request.url()).hostname);
 let remote = null, uploaded = new Map(), createRequest;
 const dependencyRequests = [], proxyRequests = [];
+let proxyUnauthorized = false;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const audioBytes = Buffer.alloc(500124);
@@ -69,6 +70,7 @@ async function device(mobile = false) {
         if (url.origin === harness.url) {
             if (url.pathname === '/fixture-userscript') return route.fulfill({ json: { ok: true } });
             if (url.pathname === '/api/rp-userscript-proxy') {
+                if (proxyUnauthorized) return route.fulfill({ status: 401, json: { ok: false, error: '请先登录站点同步' } });
                 proxyRequests.push(JSON.parse(decodeURIComponent(request.headers()['x-rph-proxy-request'])));
                 const meta = { status: 201, statusText: 'Created', headers: [['content-type', 'application/json']], url: 'https://example.test/final' };
                 return route.fulfill({ body: JSON.stringify({ via: 'proxy' }), headers: { 'x-rph-proxy-response': encodeURIComponent(JSON.stringify(meta)) } });
@@ -308,6 +310,15 @@ try {
     assert.equal(userEntry.runAt, 'document-end');
     assert.equal(userEntry.beforeMount, undefined);
     passed('userscript import, file update, GM APIs and browser requests');
+    // 没登录云同步时转发会被拒绝：提示用户去登录。
+    proxyUnauthorized = true;
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await a.getByText('脚本访问其他网站失败：请先登录云同步', { exact: true }).waitFor();
+    proxyUnauthorized = false;
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await moduleReady(a);
+    await a.waitForFunction(() => globalThis.__userscriptFixture?.response && globalThis.__userscriptFixture.proxied);
+    passed('a refused userscript relay asks the user to sign in to cloud sync');
     await push(a);
     passed('real push flow includes module source and private data');
     const uploadedText = Buffer.concat([...uploaded].sort((x,y)=>x[0]-y[0]).map(([,b])=>zlib.gunzipSync(b))).toString('utf8');

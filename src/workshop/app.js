@@ -299,7 +299,7 @@
     function installRuntimeHooks() {
         if (state.chatObserver || !state.runtimeActive) return;
         state.chatObserver = new MutationObserver((records) => {
-            if (state.composerButtons.length) ensureComposerButtons();
+            if (state.composerMenu) ensureComposerButtons();
             if (state.attachments.length && !state.attachTimer) state.attachTimer = requestAnimationFrame(ensureAttachments);
             if (state.listeners['chat-mutation'].size === 0) return;
             collectDirtyRows(records);

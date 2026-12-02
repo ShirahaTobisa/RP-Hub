@@ -42,7 +42,7 @@
     const RANGE_CLASS = 'compact-range w-full h-1.5 bg-primary-100 rounded-lg appearance-none cursor-pointer accent-primary-500';
 
     RPHubSDK.register({
-        id: 'tts-reader', name: '朗读', version: '1.1.0', requiresApi: 4,
+        id: 'tts-reader', name: '朗读', version: '1.1.1', requiresApi: 4,
         init(ctx) {
             const synth = window.speechSynthesis;
             if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') {
@@ -259,6 +259,9 @@
             }
             function refreshButtons() {
                 document.querySelectorAll('[data-chat-index][data-role="assistant"]').forEach(decorate);
+                // 「插件」菜单里那一项，念的时候也变成「停止朗读」。旧版页面没有这个菜单，按钮只放得下两个字，不动它。
+                const item = document.querySelector('.rph-composer-menu [data-rph-workshop-composer-button="tts-reader"]');
+                if (item) item.textContent = session ? '停止朗读' : '朗读最新回复';
             }
 
             ctx.events.on('chat-mutation', ({ dirtyRows }) => {
@@ -280,7 +283,7 @@
             refreshButtons();
 
             ctx.ui.addComposerButton({
-                label: '朗读最新回复（再次点击停止）',
+                label: '朗读最新回复',
                 text: '朗读',
                 onClick() {
                     if (session) return stop();
@@ -292,6 +295,7 @@
 
                 // 把原生下拉框换成 RPH 自己的下拉框（展开的列表、深色模式都和原生设置页一样）。值还在隐藏的 <select> 里，
     // 别的代码照旧读写 .value、监听 change；选项或选中项变了会自己跟上。页面没有这个组件（旧版 RPH）时保持原生下拉框。
+    // 按钮带两个样式类：放在官方设置页里时 settings-control 生效，和旁边官方的下拉框一个样子；放在插件面板里时用 rph-ui-input。
     function styledSelect(select) {
         const Component = window.RPHubCustomSelect;
         const Vue = globalThis.Vue;
@@ -304,7 +308,7 @@
         const host = document.createElement('div');
         const app = Vue.createApp({
             render: () => Vue.h(Component, {
-                modelValue: view.value, options: view.options, buttonClass: 'rph-ui-input', menuClass: 'text-sm',
+                modelValue: view.value, options: view.options, buttonClass: 'settings-control rph-ui-input', menuClass: 'text-sm',
                 'onUpdate:modelValue': (value) => {
                     select.value = value;
                     sync();

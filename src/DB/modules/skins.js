@@ -13,6 +13,7 @@
 /* @shared/skin-art */
 /* @shared/skin-layouts */
 /* @shared/skin-reading */
+    /* @shared/styled-select */
 
     const SKINS = [
         // 配色取自角色身上：挂绳的钴蓝、眼睛的金、针织衫的炭蓝。
@@ -616,17 +617,19 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
         }
         body.appendChild(layouts);
         const controls = element('div', 'rph-reading-controls');
+        // 标题和下拉框照官方设置页的写法摆：标题用官方的样式，下拉框跟在后面。
         const control = (key, title, options) => {
-            const label = element('label', '', title);
+            const row = element('div');
             const select = element('select');
             select.dataset.reading = key;
             for (const [value, name] of options) select.add(new Option(name, value));
             select.value = setting('reading-' + key);
             select.addEventListener('change', () => { ctx.storage.set('reading-' + key, select.value); apply(); });
-            label.appendChild(select);
-            controls.appendChild(label);
+            row.append(element('label', 'settings-label', title), select);
+            controls.appendChild(row);
+            styledSelect(select);
         };
-        control('size', '正文字号（调整后覆盖官方设置）', [['', '跟随官方'], ...Array.from({ length: 15 }, (_, i) => [String(i + 10), (i + 10) + 'px'])]);
+        control('size', '正文字号', [['', '跟随官方'], ...Array.from({ length: 15 }, (_, i) => [String(i + 10), (i + 10) + 'px'])]);
         control('font', '正文字体', [['', '跟随官方'], ['sans', '黑体'], ['serif', '宋体'], ['rounded', '圆体']]);
         control('scale', '全局缩放', [['', '跟随官方'], ...Array.from({ length: 41 }, (_, i) => [String(i + 80), (i + 80) + '%'])]);
         body.appendChild(controls);
@@ -822,7 +825,7 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
     }
 
     RPHubSDK.register({
-        id: 'skins', name: '皮肤', version: '1.5.0', requiresApi: 10,
+        id: 'skins', name: '皮肤', version: '1.5.1', requiresApi: 10,
         beforeMount({ ctx: context }) {
             start(context);
             // 页面挂上后就收起开屏，至少显示 1.6 秒，不用等插件全部就绪。

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton } from './sync-195.helpers.mjs';
 
 // 预设方案插件：把预设条目的开关存成方案、一键切换（同名条目按顺序对应）、RPH 自己保存切换后的开关、
 // 之后新加的条目切换时不动、编辑方案不改现在的开关、导出导入、删除、刷新后方案还在。
@@ -30,7 +30,7 @@ try {
     const load = async () => {
         await page.goto(harness.url, { waitUntil: 'domcontentloaded' });
         await page.addLocatorHandler(page.getByRole('button', { name: /^(?:我)?知道了/ }).first(), (item) => item.click());
-        await button.waitFor({ timeout: 45000 });
+        await button.waitFor({ state: 'attached', timeout: 45000 });
     };
     // 页面里的预设开关：只看测试种的条目（RPH 还会自己加内置条目）。
     const switches = () => page.evaluate(() => {
@@ -64,7 +64,7 @@ try {
     };
 
     await load();
-    await button.click();
+    await clickComposerButton(page, 'preset-schemes');
     await saveAs('日常');
     await setSwitch('A', false);
     await setSwitch('B', true);
@@ -129,7 +129,7 @@ try {
     console.log('PASS schemes export with their entries, delete, and import back (same names replaced, missing entries added switched off)');
 
     await load();
-    await button.click();
+    await clickComposerButton(page, 'preset-schemes');
     await row('分享来的').getByRole('button', { name: '切换' }).click();
     assert.deepEqual(await switches(), ['A:true', '第一个:true', '第二个:true', 'B:true', 'new:false']);
     await saveAs('同上');
@@ -231,7 +231,7 @@ try {
         if (Date.now() > deadline) throw new Error('RPH 没在 10 秒内存好导入的正则');
     }
     await load();
-    await button.click();
+    await clickComposerButton(page, 'preset-schemes');
     assert.deepEqual((await regexSwitches()).filter((item) => !item.startsWith('卡里的')), ['正则A:true', '正则B:true']);
     await row('正则二').getByText('使用中').waitFor();
     console.log('PASS exported schemes carry their regexes; importing adds the missing ones as global and off, and they survive a reload');

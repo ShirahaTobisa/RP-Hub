@@ -48,6 +48,8 @@
             : Promise.resolve();
     }
 
+    let proxyLoginHinted = false;
+
     function userScriptRequest(details) {
         const controller = new AbortController();
         let finished = false;
@@ -85,6 +87,11 @@
             const header = response.headers.get('x-rph-proxy-response');
             if (!header) {
                 const result = await response.json();
+                // 没登录云同步时转发不了。脚本自己不一定会说，这里提示一次。
+                if (response.status === 401 && !proxyLoginHinted) {
+                    proxyLoginHinted = true;
+                    showToast('脚本访问其他网站失败：请先登录云同步');
+                }
                 throw new Error(result.error || '站点转发失败');
             }
             return { response, meta: JSON.parse(decodeURIComponent(header)) };

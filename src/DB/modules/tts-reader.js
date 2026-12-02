@@ -15,7 +15,7 @@
     const RANGE_CLASS = 'compact-range w-full h-1.5 bg-primary-100 rounded-lg appearance-none cursor-pointer accent-primary-500';
 
     RPHubSDK.register({
-        id: 'tts-reader', name: '朗读', version: '1.1.0', requiresApi: 4,
+        id: 'tts-reader', name: '朗读', version: '1.1.1', requiresApi: 4,
         init(ctx) {
             const synth = window.speechSynthesis;
             if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') {
@@ -232,6 +232,9 @@
             }
             function refreshButtons() {
                 document.querySelectorAll('[data-chat-index][data-role="assistant"]').forEach(decorate);
+                // 「插件」菜单里那一项，念的时候也变成「停止朗读」。旧版页面没有这个菜单，按钮只放得下两个字，不动它。
+                const item = document.querySelector('.rph-composer-menu [data-rph-workshop-composer-button="tts-reader"]');
+                if (item) item.textContent = session ? '停止朗读' : '朗读最新回复';
             }
 
             ctx.events.on('chat-mutation', ({ dirtyRows }) => {
@@ -253,7 +256,7 @@
             refreshButtons();
 
             ctx.ui.addComposerButton({
-                label: '朗读最新回复（再次点击停止）',
+                label: '朗读最新回复',
                 text: '朗读',
                 onClick() {
                     if (session) return stop();

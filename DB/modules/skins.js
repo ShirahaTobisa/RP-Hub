@@ -292,7 +292,7 @@ function syncLayoutView() {
 function layoutCss(id) {
     return LAYOUT_CSS[id] ? LAYOUT_BASE + LAYOUT_CSS[id] + `@media(min-width:768px){${LAYOUT_CARD}{aspect-ratio:auto!important}}` : '';
 }
-const LAYOUT_PICKER_CSS = `.rph-layout-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(6rem,1fr));gap:.5rem;max-width:40rem}.rph-layout-card{padding:.4rem;border:1px solid var(--c-border);border-radius:.6rem;background:var(--c-surface);color:var(--c-text);cursor:pointer;text-align:left}.rph-layout-card[aria-pressed="true"]{border-color:rgb(var(--primary-500));box-shadow:var(--ring)}.rph-layout-preview{display:grid;grid-template-columns:1fr 2fr;gap:3px;height:2.7rem;margin-bottom:.35rem;padding:4px;background:var(--c-canvas);border-radius:4px}.rph-layout-preview i{background:rgb(var(--primary-500)/.25);border:1px solid rgb(var(--primary-500)/.5);border-radius:var(--preview-radius,4px)}.rph-layout-preview i+ i{margin:6px 0 0}.rph-layout-card[data-layout="ios"] .rph-layout-preview,.rph-layout-card[data-layout="galgame"] .rph-layout-preview{grid-template-columns:1fr;grid-template-rows:1fr 1fr}.rph-layout-card[data-layout="ios"] .rph-layout-preview i+ i,.rph-layout-card[data-layout="galgame"] .rph-layout-preview i+ i{margin:0 0 0 30%}.rph-layout-card[data-layout="xbox"] .rph-layout-preview,.rph-layout-card[data-layout="cyber"] .rph-layout-preview,.rph-layout-card[data-layout="win98"] .rph-layout-preview{grid-template-columns:1fr 1fr}.rph-layout-card[data-layout="xbox"]{--preview-radius:1px}.rph-layout-card[data-layout="ios"]{--preview-radius:12px}.rph-layout-card[data-layout="comic"]{--preview-radius:0}.rph-layout-card[data-layout="comic"] i{border:2px solid var(--c-text)}.rph-layout-card[data-layout="win98"]{--preview-radius:0}.rph-layout-card[data-layout="editorial"] i{background:transparent;border-width:0 0 1px}.rph-layout-card[data-layout="cyber"] i{border-radius:0 8px}.rph-layout-card[data-layout="galgame"] i{border-radius:10px 2px}.rph-layout-card[data-layout="ink"] i{border-radius:1px;box-shadow:2px 2px rgb(var(--primary-500)/.2)}.rph-layout-card[data-layout="aero"] i{border-color:#fff;box-shadow:0 2px 5px #6799b966}.rph-reading-controls{display:grid;gap:.75rem;max-width:24rem;margin:1rem 0}.rph-reading-controls label{display:grid;gap:.25rem;color:var(--c-text-2);font-size:.8125rem}.rph-card-night{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.5rem;color:var(--c-text-2);font-size:.8125rem}.rph-card-night select,.rph-reading-controls select{padding:.4rem;border:1px solid var(--c-border);border-radius:.4rem;background:var(--c-surface);color:var(--c-text)}`;
+const LAYOUT_PICKER_CSS = `.rph-layout-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(6rem,1fr));gap:.5rem;max-width:40rem}.rph-layout-card{padding:.4rem;border:1px solid var(--c-border);border-radius:.6rem;background:var(--c-surface);color:var(--c-text);cursor:pointer;text-align:left}.rph-layout-card[aria-pressed="true"]{border-color:rgb(var(--primary-500));box-shadow:var(--ring)}.rph-layout-preview{display:grid;grid-template-columns:1fr 2fr;gap:3px;height:2.7rem;margin-bottom:.35rem;padding:4px;background:var(--c-canvas);border-radius:4px}.rph-layout-preview i{background:rgb(var(--primary-500)/.25);border:1px solid rgb(var(--primary-500)/.5);border-radius:var(--preview-radius,4px)}.rph-layout-preview i+ i{margin:6px 0 0}.rph-layout-card[data-layout="ios"] .rph-layout-preview,.rph-layout-card[data-layout="galgame"] .rph-layout-preview{grid-template-columns:1fr;grid-template-rows:1fr 1fr}.rph-layout-card[data-layout="ios"] .rph-layout-preview i+ i,.rph-layout-card[data-layout="galgame"] .rph-layout-preview i+ i{margin:0 0 0 30%}.rph-layout-card[data-layout="xbox"] .rph-layout-preview,.rph-layout-card[data-layout="cyber"] .rph-layout-preview,.rph-layout-card[data-layout="win98"] .rph-layout-preview{grid-template-columns:1fr 1fr}.rph-layout-card[data-layout="xbox"]{--preview-radius:1px}.rph-layout-card[data-layout="ios"]{--preview-radius:12px}.rph-layout-card[data-layout="comic"]{--preview-radius:0}.rph-layout-card[data-layout="comic"] i{border:2px solid var(--c-text)}.rph-layout-card[data-layout="win98"]{--preview-radius:0}.rph-layout-card[data-layout="editorial"] i{background:transparent;border-width:0 0 1px}.rph-layout-card[data-layout="cyber"] i{border-radius:0 8px}.rph-layout-card[data-layout="galgame"] i{border-radius:10px 2px}.rph-layout-card[data-layout="ink"] i{border-radius:1px;box-shadow:2px 2px rgb(var(--primary-500)/.2)}.rph-layout-card[data-layout="aero"] i{border-color:#fff;box-shadow:0 2px 5px #6799b966}.rph-reading-controls{display:grid;gap:.75rem;max-width:24rem;margin:1rem 0}.rph-card-night{flex-wrap:wrap}.rph-card-night .segmented-switch{flex:0 1 10.5rem;margin-left:auto}`;
 
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 const CARD_TARGET = '.markdown-body > :is(div,section,article,aside,header,footer,table,iframe),.ui-template-render,.ui-template-preview,.markdown-body iframe,.ui-template-render iframe,.ui-template-preview iframe';
@@ -302,6 +302,7 @@ let chatRoot = null;
 let cardScheduled = false, cardFull = false, paintingRow = null;
 const dirtyCards = new Set();
 const cardKey = () => String(ctx.app.get('currentCharacter')?.uuid || ctx.app.get('currentCharacter')?.id || '');
+const CARD_MODES = [['auto', '自动'], ['on', '开启'], ['off', '关闭']];
 function cardModes() { try { return JSON.parse(setting('card-night', '{}')) || {}; } catch (_) { return {}; } }
 function cardMode() { return cardModes()[cardKey()] || 'auto'; }
 function saveCardMode(mode) {
@@ -407,18 +408,23 @@ function scheduleCards(rows) {
 function ensureCardControl() {
     const panel = chatRoot?.querySelector('#chat-quick-panel');
     if (!panel || !cardKey()) return;
-    const existing = panel.querySelector('[data-card-night]');
-    if (existing) { existing.value = cardMode(); return; }
-    const label = document.createElement('label');
-    label.className = 'rph-card-night';
-    label.textContent = '当前角色夜间卡片 ';
-    const select = document.createElement('select');
-    select.dataset.cardNight = '';
-    for (const [value, name] of [['auto', '自动'], ['on', '开启'], ['off', '关闭']]) select.add(new Option(name, value));
-    select.value = cardMode();
-    select.addEventListener('change', () => saveCardMode(select.value));
-    label.appendChild(select);
-    panel.appendChild(label);
+    // 一行的样子照面板里官方的「流式输出」那几行，三选一用官方的分段切换条，点一下就切。
+    let row = panel.querySelector('.rph-card-night');
+    if (!row) {
+        row = document.createElement('div');
+        row.className = 'rph-card-night flex items-center justify-between gap-1.5 rounded-xl bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-600 whitespace-nowrap';
+        row.innerHTML = '<span>当前角色夜间卡片</span><div class="segmented-switch segmented-switch--compact segmented-switch--three"><div class="segmented-switch__indicator"></div></div>';
+        for (const [value, name] of CARD_MODES) {
+            const option = Object.assign(document.createElement('button'), { type: 'button', className: 'segmented-switch__option', textContent: name });
+            option.dataset.cardNight = value;
+            option.addEventListener('click', () => { saveCardMode(value); ensureCardControl(); });
+            row.lastChild.appendChild(option);
+        }
+        panel.appendChild(row);
+    }
+    const mode = cardMode();
+    row.querySelector('.segmented-switch__indicator').className = 'segmented-switch__indicator' + ['', ' is-position-2', ' is-position-3'][CARD_MODES.findIndex(([value]) => value === mode)];
+    for (const option of row.querySelectorAll('[data-card-night]')) option.classList.toggle('is-active', option.dataset.cardNight === mode);
 }
 function watchCards() {
     chatRoot = document.querySelector('.chat-view-root');
@@ -432,9 +438,46 @@ function readingCss() {
     const font = fonts[setting('reading-font')];
     return [size >= 10 && size <= 24 ? `.chat-view-root .markdown-body{font-size:${size}px!important}` : '',
         font ? `.chat-view-root .markdown-body,.chat-view-root .markdown-body :not(code):not(pre){font-family:${font}!important}` : '',
-        scale >= 80 && scale <= 120 ? `#app{zoom:${scale / 100};height:calc(var(--app-visual-height) / ${scale / 100})!important}@media(max-width:767px){#app .island-toolbar{flex-wrap:wrap;justify-content:flex-end}#app .island-toolbar>div:first-child{margin-right:auto}#app :has(> #chat-quick-panel){width:min(22rem,calc(100vw / ${scale / 100} - 3rem))!important;max-width:calc(100vw / ${scale / 100} - 1.5rem)!important;max-height:calc(100dvh / ${scale / 100} - 8rem)!important}}` : '',
+        scale >= 80 && scale <= 120 ? `#app{zoom:${scale / 100};height:calc(var(--app-visual-height) / ${scale / 100})!important}@media(max-width:767px){#app .island-toolbar{flex-wrap:wrap;justify-content:flex-end}#app .island-toolbar>div:first-child{margin-right:auto}#app .message-action-bar{max-width:calc(100vw / ${scale / 100} - 3.5rem)}#app :has(> #chat-quick-panel){width:min(22rem,calc(100vw / ${scale / 100} - 3rem))!important;max-width:calc(100vw / ${scale / 100} - 1.5rem)!important;max-height:calc(100dvh / ${scale / 100} - 8rem)!important}}` : '',
         root.dataset.appTheme === 'dark' ? CARD_FILTER_CSS : ''].filter(Boolean).join('\n');
 }
+
+        // 把原生下拉框换成 RPH 自己的下拉框（展开的列表、深色模式都和原生设置页一样）。值还在隐藏的 <select> 里，
+    // 别的代码照旧读写 .value、监听 change；选项或选中项变了会自己跟上。页面没有这个组件（旧版 RPH）时保持原生下拉框。
+    // 按钮带两个样式类：放在官方设置页里时 settings-control 生效，和旁边官方的下拉框一个样子；放在插件面板里时用 rph-ui-input。
+    function styledSelect(select) {
+        const Component = window.RPHubCustomSelect;
+        const Vue = globalThis.Vue;
+        if (!select || !Component || !Vue?.createApp) return { unmount() {} };
+        const view = Vue.reactive({ value: '', options: [] });
+        const sync = () => Object.assign(view, {
+            value: select.value,
+            options: [...select.options].map((option) => ({ value: option.value, label: option.textContent, disabled: option.disabled }))
+        });
+        const host = document.createElement('div');
+        const app = Vue.createApp({
+            render: () => Vue.h(Component, {
+                modelValue: view.value, options: view.options, buttonClass: 'settings-control rph-ui-input', menuClass: 'text-sm',
+                'onUpdate:modelValue': (value) => {
+                    select.value = value;
+                    sync();
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            })
+        });
+        app.mount(host);
+        select.hidden = true;
+        select.after(host);
+        const observer = new MutationObserver(sync);
+        observer.observe(select, { childList: true, subtree: true, attributes: true });
+        sync();
+        return {
+            unmount() {
+                observer.disconnect();
+                app.unmount();
+            }
+        };
+    }
 
 
     const SKINS = [
@@ -1039,17 +1082,19 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
         }
         body.appendChild(layouts);
         const controls = element('div', 'rph-reading-controls');
+        // 标题和下拉框照官方设置页的写法摆：标题用官方的样式，下拉框跟在后面。
         const control = (key, title, options) => {
-            const label = element('label', '', title);
+            const row = element('div');
             const select = element('select');
             select.dataset.reading = key;
             for (const [value, name] of options) select.add(new Option(name, value));
             select.value = setting('reading-' + key);
             select.addEventListener('change', () => { ctx.storage.set('reading-' + key, select.value); apply(); });
-            label.appendChild(select);
-            controls.appendChild(label);
+            row.append(element('label', 'settings-label', title), select);
+            controls.appendChild(row);
+            styledSelect(select);
         };
-        control('size', '正文字号（调整后覆盖官方设置）', [['', '跟随官方'], ...Array.from({ length: 15 }, (_, i) => [String(i + 10), (i + 10) + 'px'])]);
+        control('size', '正文字号', [['', '跟随官方'], ...Array.from({ length: 15 }, (_, i) => [String(i + 10), (i + 10) + 'px'])]);
         control('font', '正文字体', [['', '跟随官方'], ['sans', '黑体'], ['serif', '宋体'], ['rounded', '圆体']]);
         control('scale', '全局缩放', [['', '跟随官方'], ...Array.from({ length: 41 }, (_, i) => [String(i + 80), (i + 80) + '%'])]);
         body.appendChild(controls);
@@ -1245,7 +1290,7 @@ h2>svg[data-rph-skin-icon]{width:2.125rem;height:2.125rem}`
     }
 
     RPHubSDK.register({
-        id: 'skins', name: '皮肤', version: '1.5.0', requiresApi: 10,
+        id: 'skins', name: '皮肤', version: '1.5.1', requiresApi: 10,
         beforeMount({ ctx: context }) {
             start(context);
             // 页面挂上后就收起开屏，至少显示 1.6 秒，不用等插件全部就绪。

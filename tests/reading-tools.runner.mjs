@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton } from './sync-195.helpers.mjs';
 
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -30,7 +30,7 @@ try {
     }, { base: harness.url });
     await page.goto(harness.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     const composer = page.locator('[data-rph-workshop-composer-button="reading-tools"]');
-    await composer.waitFor({ timeout: 45000 });
+    await composer.waitFor({ state: 'attached', timeout: 45000 });
     await page.waitForSelector('[data-chat-index="99"]');
     assert.equal(await page.locator('[data-chat-index="1"]').count(), 0);
     const boundary = await page.evaluate(() => {
@@ -40,7 +40,7 @@ try {
         state.chatHistory[index].content = '边界目标'; return index;
     });
     assert.ok(boundary > 1);
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     const panel = page.locator('[data-rph-workshop-panel]');
     await panel.locator('input').fill('边界目标');
     await panel.getByText('找到 1 处', { exact: true }).waitFor();
@@ -48,13 +48,13 @@ try {
     await page.waitForSelector(`[data-chat-index="${boundary}"].rph-reading-target`);
     assert.equal(await page.evaluate(() => Number(document.querySelector('[data-chat-index]').dataset.chatIndex)), boundary);
     assert.equal(await page.locator('[data-chat-index="1"]').count(), 0);
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     await panel.locator('input').fill('关键词');
     await panel.getByText('找到 3 处', { exact: true }).waitFor();
     await panel.getByRole('button', { name: /第 2 楼/ }).first().click();
     await page.waitForSelector('[data-chat-index="1"].rph-reading-target');
     assert.equal(await page.evaluate(() => CSS.highlights.get('rph-reading-result')?.size), 1);
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByRole('button', { name: '下一处' }).click();
     await page.waitForSelector('[data-chat-index="1"].rph-reading-target');
     await page.evaluate(() => {
@@ -63,7 +63,7 @@ try {
         state.chatHistory[99].content = '编辑后的消息';
         state.chatHistory.push({ id: 'extra', role: 'assistant', content: '新增关键词 关键词' });
     });
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByText('找到 4 处，当前 2', { exact: true }).waitFor();
     await panel.getByRole('button', { name: /第 101 楼：新增关键词/ }).first().waitFor();
     await page.evaluate(async () => {
@@ -96,8 +96,9 @@ try {
         const app = document.querySelector('#app').__vue_app__;
         (app._instance || app._container._vnode.component).proxy.chatHistory[99].content = '最新关键词';
     });
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByText('找到 0 处', { exact: true }).waitFor();
+    assert.equal(await panel.getByRole('button', { name: '下一处' }).isDisabled(), true, 'nothing to jump to: the buttons are disabled');
     assert.equal(await page.locator('.rph-reading-target').count(), 0);
     assert.equal(await page.evaluate(() => CSS.highlights.has('rph-reading-result')), false);
     await panel.locator('[data-rph-workshop-panel-close]').click();
@@ -120,7 +121,7 @@ try {
     });
     await generationEnd();
     assert.equal(await page.evaluate(() => window.searchReads), 0, await page.evaluate(() => window.lastSearchStack));
-    await composer.click();
+    await clickComposerButton(page, 'reading-tools');
     assert.ok(await page.evaluate(() => window.searchReads) > 0);
     await panel.getByRole('button', { name: '收藏', exact: true }).click();
     await page.evaluate(() => { window.searchReads = 0; });
@@ -131,19 +132,28 @@ try {
         const value = window.searchMessage.content;
         Object.defineProperty(window.searchMessage, 'content', { configurable: true, enumerable: true, writable: true, value });
     });
-    await page.locator('[data-chat-index="1"] [data-rph-workshop-attach="reading-tools"] button').click({ force: true });
-    await page.getByText('已收藏').waitFor();
-    await composer.click();
+    const star = page.locator('[data-chat-index="1"] [data-rph-workshop-attach="reading-tools"] button');
+    await star.click();
+    await page.getByText('已收藏', { exact: true }).waitFor();
+    // 收过的消息星形填实；再点一次取消收藏、星形变回空心；第三次点又收上（下面按唯一一条来找）。
+    assert.equal(await star.getAttribute('aria-pressed'), 'true');
+    await star.click();
+    await page.getByText('已取消收藏', { exact: true }).waitFor();
+    assert.equal(await star.getAttribute('aria-pressed'), 'false');
+    await star.click();
+    await page.waitForFunction(() => document.querySelector('[data-chat-index="1"] [data-rph-workshop-attach="reading-tools"] button').getAttribute('aria-pressed') === 'true');
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByRole('button', { name: '收藏', exact: true }).click();
     await panel.getByText('旧楼关键词 关键词', { exact: true }).waitFor();
     await panel.getByText(/阅读角色 · .* · 第 2 楼/).waitFor();
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await composer.waitFor({ timeout: 45000 });
-    await composer.click();
+    await composer.waitFor({ state: 'attached', timeout: 45000 });
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByRole('button', { name: '收藏', exact: true }).click();
     await panel.getByText('旧楼关键词 关键词', { exact: true }).waitFor();
     await panel.getByRole('button', { name: '删除' }).click();
     await panel.getByText('暂无收藏').waitFor();
+    assert.equal(await page.locator('[data-rph-workshop-attach="reading-tools"] [aria-pressed="true"]').count(), 0, 'no star stays filled after the favorite is deleted');
     await panel.locator('[data-rph-workshop-panel-close]').click();
     await page.evaluate(async () => {
         const app = document.querySelector('#app').__vue_app__;
@@ -157,11 +167,18 @@ try {
         const range = new Range(); range.setStart(text, 0); range.setEnd(text, 2);
         const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
     });
-    await page.locator('[data-chat-index="99"] [data-rph-workshop-attach="reading-tools"] button').click({ force: true });
-    await composer.click();
+    await page.locator('[data-chat-index="99"] [data-rph-workshop-attach="reading-tools"] button').click();
+    await clickComposerButton(page, 'reading-tools');
     await panel.getByRole('button', { name: '收藏', exact: true }).click();
     await panel.getByText('最新', { exact: true }).waitFor();
     await panel.locator('[data-rph-workshop-panel-close]').click();
+    // 这条消息只收过一小段文字，星也是实心：不选文字再点一次，是取消这条消息的收藏，星变回空心。
+    const pickedStar = page.locator('[data-chat-index="99"] [data-rph-workshop-attach="reading-tools"] button');
+    assert.equal(await pickedStar.getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await pickedStar.click();
+    await page.getByText('已取消收藏', { exact: true }).waitFor();
+    assert.equal(await pickedStar.getAttribute('aria-pressed'), 'false');
     await page.evaluate(() => {
         const body = document.querySelector('[data-chat-index="99"] .message-content-wrapper');
         const image = document.createElement('img'); image.width = 80; image.height = 80; image.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='; body.append(image);

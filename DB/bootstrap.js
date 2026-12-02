@@ -3834,18 +3834,28 @@
         decorateCharactersView();
     }
 
+    // 官方样式的开关（默认打开）：label 里依次是藏起来的勾选框、开关的样子、文字。
+    function toggleRow(label, className = 'rph-ui-check') {
+        const row = document.createElement('label'); row.className = className;
+        const input = Object.assign(document.createElement('input'), { type: 'checkbox', className: 'settings-toggle-input sr-only', checked: true });
+        const track = document.createElement('span'); track.className = 'settings-toggle';
+        row.append(input, track, document.createTextNode(label));
+        return { row, input };
+    }
+
     function chooseCardParts() {
         return new Promise((resolve) => {
             let selected = null;
             window.RPHubUI.openModal({ title: '更新角色卡', size: 'sm', onClose: () => resolve(selected), render(body, modal) {
                 const options = [['setting', '设定'], ['world', '世界书'], ['regex', '正则'],
                     ['templates', '状态栏'], ['cover', '封面'], ['greeting', '开场白']];
+                const group = document.createElement('div'); group.className = 'rph-ui-checks';
                 for (const [key, label] of options) {
-                    const row = document.createElement('label'); row.className = 'rph-ui-check rph-ui-field';
-                    const input = document.createElement('input');
-                    input.type = 'checkbox'; input.checked = true; input.dataset.cardPart = key;
-                    row.append(input, document.createTextNode(label)); body.appendChild(row);
+                    const { row, input } = toggleRow(label);
+                    input.dataset.cardPart = key;
+                    group.appendChild(row);
                 }
+                body.appendChild(group);
                 const actions = document.createElement('div'); actions.className = 'rph-ui-actions';
                 const cancel = actionButton('取消', 'secondary', () => modal.close());
                 const accept = actionButton('更新', 'primary', () => {
@@ -3965,9 +3975,7 @@
     function openCardUpdates() {
         openCheckModal('角色卡更新', async (body, note, modal) => {
             const error = await checkCardUpdates(true).then(() => null, (failure) => failure);
-            const filter = document.createElement('label'); filter.className = 'rph-ui-check rph-ui-field';
-            const onlyUpdates = document.createElement('input'); onlyUpdates.type = 'checkbox'; onlyUpdates.checked = true;
-            filter.append(onlyUpdates, document.createTextNode('只看有更新的卡'));
+            const { row: filter, input: onlyUpdates } = toggleRow('只看有更新的卡', 'rph-ui-check rph-ui-field');
             const list = document.createElement('div');
             const show = () => {
                 const outdated = new Map(outdatedCards().map((item) => [item.char.uuid, item]));
@@ -3995,9 +4003,9 @@
         openCheckModal('检查更新', async (body, note, modal) => {
             const target = find();
             if (!target) return modal.close();
+            const results = document.createElement('div'); results.className = 'rph-ui-section'; body.appendChild(results);
             cardLocalActions(body, target);
-            const results = document.createElement('div'); body.appendChild(results);
-            if (!isForumDownload(target)) { note.textContent = '暂无万相广场更新'; return; }
+            if (!isForumDownload(target)) { note.textContent = '这张卡不是从万相广场下载的，无法检查更新'; return; }
             await cardCheck?.catch(() => { /* 等自动检查查完，免得它把这里选的覆盖掉 */ });
             const [found] = await searchForumCards([find()]);
             if (!Array.isArray(found)) throw new Error('万相广场暂时不可用');

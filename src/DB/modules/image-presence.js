@@ -9,7 +9,7 @@
         pov: '特别提示：user或主角参与画面时，以第一视角表现，不展示其脸部和头部，并将第一视角相关提示词作为Character Prompt添加。'
     };
     RPHubSDK.register({
-        id: 'image-presence', name: '生图主角出镜', version: '1.0.0', requiresApi: 10,
+        id: 'image-presence', name: '生图主角出镜', version: '1.0.1', requiresApi: 10,
         init(ctx) {
             const saved = ctx.storage.get('mode');
             let mode = Object.hasOwn(prompts, saved) ? saved : 'natural';

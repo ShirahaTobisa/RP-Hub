@@ -2,11 +2,12 @@
 (() => {
     'use strict';
     RPHubSDK.register({
-        id: 'library-tools', name: '列表搜索和设置页签', version: '1.0.0', requiresApi: 11,
+        id: 'library-tools', name: '列表搜索和设置页签', version: '1.0.1', requiresApi: 11,
         init(ctx) {
             ctx.ui.addStyle(`
 .rph-library-search{display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem;padding:.4rem .75rem;border:1px solid var(--c-border);border-radius:var(--r-lg);background:var(--c-surface)}
 .rph-library-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--c-text)}
+.rph-library-search input::-webkit-search-cancel-button{display:none}
 .rph-library-search span{color:var(--c-text-3);font-size:.75rem;white-space:nowrap}
 .rph-library-search button{color:var(--c-text-2);font-size:.8rem}
 .rph-library-hidden{display:none!important}

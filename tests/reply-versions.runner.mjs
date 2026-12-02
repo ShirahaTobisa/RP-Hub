@@ -133,7 +133,7 @@ try {
     await page.locator('[data-rph-workshop-module-row]').filter({ hasText: '重抽多版本' }).locator('[data-rph-workshop-uninstall]').click();
     await page.getByText('插件已卸载，刷新后生效', { exact: true }).waitFor();
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').waitFor({ timeout: 45000 });
+    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').waitFor({ state: 'attached', timeout: 45000 });
     assert.equal(await count().count(), 0); assert.deepEqual(await read(), selected);
     assert.deepEqual(errors, []);
     console.log('PASS alternatives stay separate across cards and branches, survive reload, and uninstall preserves the selected native reply');

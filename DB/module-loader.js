@@ -50,7 +50,7 @@
         chatRequestHandlers: new Set(),
         fetchWrapped: false,
         ownRequests: 0,
-        composerButtons: [],
+        composerMenu: null,
         earlyStyles: new Map(),
         attachments: [],
         attachTimer: 0,
@@ -273,35 +273,66 @@
         state.panel = panel;
     }
 
-    // 输入框上方那排按钮（“快捷面板”所在行）。页面重新渲染会丢掉插入的按钮，由 ensureComposerButtons 补回。
+    // 输入框上方那排按钮（“快捷面板”所在行）只多一个「插件」按钮，各插件的按钮都收在它点开的菜单里，
+    // 装多少个都不会把发送键挤出屏幕。页面重新渲染会丢掉插入的按钮，由 ensureComposerButtons 补回。
     const COMPOSER_ANCHOR = 'button[aria-controls="chat-quick-panel"]';
 
+    function composerMenu() {
+        if (state.composerMenu) return state.composerMenu;
+        const toggle = document.createElement('button');
+        const list = document.createElement('div');
+        const setOpen = (open) => {
+            list.hidden = !open;
+            toggle.classList.toggle('is-active', open);
+            toggle.setAttribute('aria-expanded', String(open));
+        };
+        toggle.type = 'button';
+        toggle.className = 'island-button';
+        toggle.title = '插件';
+        toggle.setAttribute('aria-label', '插件');
+        toggle.dataset.rphWorkshopComposerMenu = '';
+        toggle.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z"></path></svg>';
+        toggle.addEventListener('click', () => {
+            const quickPanel = document.querySelector(COMPOSER_ANCHOR);
+            if (list.hidden && quickPanel?.getAttribute('aria-expanded') === 'true') quickPanel.click();
+            setOpen(list.hidden);
+        });
+        list.className = 'chat-quick-panel rph-composer-menu';
+        // 点菜单外面或按 Esc 就收起。官方按钮会拦住点击不往外传，所以在捕获阶段听。
+        document.addEventListener('click', (event) => {
+            if (!list.hidden && !list.contains(event.target) && !toggle.contains(event.target)) setOpen(false);
+        }, true);
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape' || list.hidden) return;
+            // 用键盘操作菜单时，收起后光标回到「插件」按钮上。
+            if (list.contains(document.activeElement)) toggle.focus();
+            setOpen(false);
+        });
+        setOpen(false);
+        return state.composerMenu = { toggle, list, setOpen };
+    }
+
     function ensureComposerButtons() {
-        if (state.composerButtons.every((button) => button.isConnected)) return;
-        const anchor = document.querySelector(COMPOSER_ANCHOR);
-        if (!anchor) return;
-        for (const button of state.composerButtons) {
-            if (button.isConnected) continue;
-            button.className = anchor.className;
-            anchor.before(button);
-        }
+        const { toggle, list } = composerMenu();
+        if (!toggle.isConnected) document.querySelector(COMPOSER_ANCHOR)?.before(toggle, list);
     }
 
     function addComposerButton(owner, options) {
         if (!options || typeof options.onClick !== 'function') throw new TypeError('composer button onClick must be a function');
         const label = String(options.label || '').trim();
         if (!label) throw new TypeError('composer button label is required');
+        const menu = composerMenu();
         const button = document.createElement('button');
         button.type = 'button';
-        button.title = label;
-        button.setAttribute('aria-label', label);
         button.dataset.rphWorkshopComposerButton = owner;
-        button.textContent = String(options.text || label).slice(0, 2);
+        button.textContent = label;
         button.addEventListener('click', (event) => {
             event.stopPropagation();
             safeCall(`composer button for ${owner}`, options.onClick);
+            // 带开关状态（aria-pressed）的按钮点完不收菜单，好看到开没开。
+            if (!button.hasAttribute('aria-pressed')) menu.setOpen(false);
         });
-        state.composerButtons.push(button);
+        menu.list.appendChild(button);
         ensureComposerButtons();
     }
 
@@ -710,7 +741,7 @@
         state.managementBody = body;
         renderPluginLauncher(body);
 
-        const addRow = element('div', 'rph-ui-inline');
+        const addRow = element('div', 'rph-ui-inline rph-ui-wrap');
         const input = element('input', 'rph-ui-input');
         input.type = 'url';
         input.placeholder = '输入插件地址';
@@ -739,7 +770,7 @@
         });
         importButton.onclick = () => fileInput.click();
         addRow.append(input, install, importButton, fileInput);
-        body.append(addRow, element('p', 'rph-ui-muted', '也可以导入油猴脚本。脚本访问别的网站被浏览器拦住时，会尝试通过站点转发，请先登录同步。'));
+        body.append(addRow);
 
         const toolbar = element('div', 'rph-ui-inline');
         const count = element('span', 'rph-ui-muted', `已安装 ${state.installations.length} 个插件`);
@@ -1145,7 +1176,7 @@
     function installRuntimeHooks() {
         if (state.chatObserver || !state.runtimeActive) return;
         state.chatObserver = new MutationObserver((records) => {
-            if (state.composerButtons.length) ensureComposerButtons();
+            if (state.composerMenu) ensureComposerButtons();
             if (state.attachments.length && !state.attachTimer) state.attachTimer = requestAnimationFrame(ensureAttachments);
             if (state.listeners['chat-mutation'].size === 0) return;
             collectDirtyRows(records);
@@ -1409,6 +1440,8 @@
             : Promise.resolve();
     }
 
+    let proxyLoginHinted = false;
+
     function userScriptRequest(details) {
         const controller = new AbortController();
         let finished = false;
@@ -1446,6 +1479,11 @@
             const header = response.headers.get('x-rph-proxy-response');
             if (!header) {
                 const result = await response.json();
+                // 没登录云同步时转发不了。脚本自己不一定会说，这里提示一次。
+                if (response.status === 401 && !proxyLoginHinted) {
+                    proxyLoginHinted = true;
+                    showToast('脚本访问其他网站失败：请先登录云同步');
+                }
                 throw new Error(result.error || '站点转发失败');
             }
             return { response, meta: JSON.parse(decodeURIComponent(header)) };

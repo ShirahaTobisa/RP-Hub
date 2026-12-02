@@ -149,9 +149,14 @@ try {
     assert.equal(await page.locator('[data-rph-workshop-attach="skins"] input[type=color]').count(), 1);
     await page.locator('[data-layout="comic"]').click();
     assert.equal(await page.locator('[data-layout="comic"]').getAttribute('aria-pressed'), 'true');
-    await page.locator('[data-reading="size"]').selectOption('21');
-    await page.locator('[data-reading="font"]').selectOption('serif');
-    await page.locator('[data-reading="scale"]').selectOption('110');
+    // 字号、字体、缩放用的是 RPH 自己的下拉框：点开，再点里面那一项。
+    const choose = async (key, label) => {
+        await page.locator(`[data-reading="${key}"] + div button`).click();
+        await page.getByRole('option', { name: label }).click();
+    };
+    await choose('size', '21px');
+    await choose('font', '宋体');
+    await choose('scale', '110%');
     await page.screenshot({ path: root + '/evidence/b-group/skins-features-phone.png' });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.screenshot({ path: root + '/evidence/b-group/skins-features-desktop.png' });
@@ -163,7 +168,7 @@ try {
     for (const [key, value] of [['size','21'], ['font','serif'], ['scale','110']]) assert.equal(await page.locator(`[data-reading="${key}"]`).inputValue(), value);
     assert.match(await page.evaluate(() => localStorage.getItem('rph_mod_skins::early-style')), /font-size:21px!important/);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('[data-reading="scale"]').selectOption('120');
+    await choose('scale', '120%');
     await view('chat');
     await page.getByRole('button', { name: '快捷面板' }).click();
     const quick = page.locator('#chat-quick-panel');
@@ -175,16 +180,18 @@ try {
     await withinScreen(page.locator('.island-send'));
     await page.screenshot({ path: root + '/evidence/b-group/skins-scale-quick-phone.png' });
     await page.getByRole('button', { name: '关闭快捷面板' }).click();
-    for (const [button, title] of [['搜索聊天', '阅读工具'], ['场景与导演', '场景与导演']]) {
+    for (const [button, title] of [['搜索与收藏', '搜索与收藏'], ['场景与导演', '场景与导演']]) {
+        await page.getByRole('button', { name: '插件', exact: true }).click();
+        await withinScreen(page.locator('.rph-composer-menu'));
         await page.getByRole('button', { name: button }).click();
         const dialog = page.getByRole('dialog', { name: title });
         await dialog.waitFor(); await page.waitForTimeout(350); await withinScreen(dialog);
-        await page.screenshot({ path: root + '/evidence/b-group/skins-scale-' + (title === '阅读工具' ? 'reading' : 'director') + '-phone.png' });
+        await page.screenshot({ path: root + '/evidence/b-group/skins-scale-' + (title === '搜索与收藏' ? 'reading' : 'director') + '-phone.png' });
         await dialog.getByRole('button', { name: '关闭' }).click();
         await dialog.waitFor({ state: 'hidden' });
     }
     await view('settings');
-    await page.locator('[data-reading="scale"]').selectOption('');
+    await choose('scale', '跟随官方');
     await view('chat');
     await page.evaluate(() => {
         document.documentElement.dataset.appTheme = 'dark';
@@ -222,7 +229,7 @@ try {
     await page.getByRole('button', { name: '快捷面板' }).click();
     await page.locator('#white-card').evaluate(node => { node.style.transition = 'background-color .2s, color .2s'; });
     for (const mode of ['on', 'auto']) {
-        await page.locator('[data-card-night]').selectOption(mode);
+        await page.locator(`[data-card-night="${mode}"]`).click();
         await page.waitForFunction(() => {
             const node = document.querySelector('#white-card');
             return node.style.backgroundColor === 'rgb(37, 40, 49)' && getComputedStyle(node).backgroundColor === 'rgb(37, 40, 49)';
@@ -230,19 +237,19 @@ try {
         assert.deepEqual(await page.locator('#white-card').evaluate(node => node.style.transitionProperty.split(',').map(value => value.trim())), ['background-color', 'color']);
         assert.equal(await page.locator('#white-card').evaluate(node => node.style.getPropertyPriority('transition-property')), '');
     }
-    await page.locator('[data-card-night]').selectOption('off');
+    await page.locator('[data-card-night="off"]').click();
     assert.equal(await page.locator('#white-card').evaluate(n => n.style.backgroundColor), 'white');
     assert.match(await page.locator('#gradient-card').evaluate(n => n.style.backgroundImage), /rgb\(255, 255, 255\)/);
     assert.equal(await page.locator('#card-frame').evaluate(n => n.contentDocument.body.style.backgroundColor), 'white');
     const storedModes = () => page.evaluate(() => JSON.parse(localStorage.getItem('rph_mod_skins::card-night')));
     assert.equal((await storedModes())['feature-a'], 'off');
     await page.evaluate(() => { const app = document.querySelector('#app').__vue_app__; (app._instance || app._container._vnode.component).proxy.currentCharacterIndex = 1; });
-    await page.waitForFunction(() => document.querySelector('[data-card-night]')?.value === 'auto');
-    await page.locator('[data-card-night]').selectOption('on');
+    await page.waitForFunction(() => document.querySelector('[data-card-night].is-active')?.dataset.cardNight === 'auto');
+    await page.locator('[data-card-night="on"]').click();
     assert.deepEqual(await storedModes(), { 'feature-a': 'off', 'feature-b': 'on' });
     await page.evaluate(() => document.documentElement.dataset.appTheme = 'light');
     await page.waitForFunction(() => document.querySelector('#white-card').style.backgroundColor === 'rgb(37, 40, 49)');
-    await page.locator('[data-card-night]').selectOption('off');
+    await page.locator('[data-card-night="off"]').click();
     assert.equal(await page.locator('#white-card').evaluate(n => n.style.backgroundColor), 'white');
     assert.deepEqual(errors, []);
     console.log('PASS ten layouts, light/dark navigation, reading persistence and per-card night adaptation');

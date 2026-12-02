@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 RPHubSDK.register({
-    id: 'reply-versions', name: '重抽多版本', version: '1.1.0', requiresApi: 10, hooks: true,
+    id: 'reply-versions', name: '重抽多版本', version: '1.1.1', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         /* @shared/variable-history */
@@ -126,7 +126,7 @@ RPHubSDK.register({
             const record = valid && currentScope === scope() && current?.messageId === message.id ? current : null;
             const selected = record?.selected ?? 0;
             const total = record?.versions.length ?? 1;
-            controls.node.hidden = !valid;
+            controls.node.hidden = !valid || total < 2;
             controls.count.textContent = loading ? '…' : `${selected + 1} / ${total}`;
             controls.previous.disabled = loading || switching || !!operation || busy() || selected <= 0;
             controls.next.disabled = loading || switching || !!operation || busy() || selected >= total - 1;
@@ -269,7 +269,7 @@ RPHubSDK.register({
                                 applySnapshot(job.snapshot, job.turn, job.id, job.index);
                                 await saveNative();
                                 patrol();
-                                ctx.ui.toast('没有生成新回复，已恢复原来那版');
+                                ctx.ui.toast('没有生成新回复，已恢复原来那版', { kind: 'info' });
                             }
                         }
                     } catch (error) { report(error); }
@@ -295,7 +295,7 @@ RPHubSDK.register({
             return result;
         });
 
-        ctx.ui.addStyle('.rph-reply-versions{display:inline-flex;align-items:center;gap:.2rem;white-space:nowrap}.rph-reply-versions[hidden]{display:none}.rph-reply-versions button:disabled{opacity:.4;cursor:default}.rph-reply-versions span{font-size:.75rem}');
+        ctx.ui.addStyle('.rph-reply-versions{display:inline-flex;align-items:center;gap:.1rem;white-space:nowrap}.rph-reply-versions button{width:1.5rem}.rph-reply-versions[hidden]{display:none}.rph-reply-versions button:disabled{opacity:.4;cursor:default}.rph-reply-versions span{font-size:.75rem}');
         ctx.ui.attach({ anchor: () => {
             if (last()?.role !== 'assistant') return null;
             return document.querySelector(`[data-chat-index="${history().length - 1}"] .message-action-bar`);

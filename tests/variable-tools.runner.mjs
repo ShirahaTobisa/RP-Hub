@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton } from './sync-195.helpers.mjs';
 
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -32,7 +32,7 @@ try {
             ['rp_hub_user', user], ['rp_hub_user_profiles', [user]], ['rp_hub_active_profile_id', 'u'], ['rp_hub_last_active_char', 0]]);
         db.close();
     }, harness.url);
-    const ready = () => page.locator('[data-rph-workshop-composer-button="variable-tools"]').waitFor({ timeout: 45000 });
+    const ready = () => page.locator('[data-rph-workshop-composer-button="variable-tools"]').waitFor({ state: 'attached', timeout: 45000 });
     const send = text => page.evaluate(async text => { vm().userInput = text; await vm().sendMessage(); }, text);
     const state = () => page.evaluate(() => vm().activeUiTemplates[0].variableState);
     await page.goto(harness.url, { waitUntil: 'domcontentloaded' }); await ready();
@@ -52,15 +52,15 @@ try {
     reply = '没有解析完。\n<ui_template_updates>{"hp":2,"note":"未闭合</ui_template_updates>';
     await send('继续');
     assert.equal((await state()).hp, 9);
-    await page.locator('.toast-item').filter({ hasText: '可点「重算变量」' }).waitFor();
+    await page.locator('.toast-item').filter({ hasText: '可在「插件」菜单里点「重算变量」' }).waitFor();
     reply = '```json\n{"hp":8,}\n```';
-    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').click();
+    await clickComposerButton(page, 'variable-tools');
     await page.waitForFunction(() => vm().activeUiTemplates[0].variableState.hp === 8);
     await page.locator('.toast-item').filter({ hasText: '变量已更新' }).waitFor();
     assert.equal(await page.evaluate(() => vm().settings.uiTemplateModel), '');
     assert.equal(await page.evaluate(() => !!vm().chatHistory.at(-1).uiTemplateAnalysisFailure), false);
     assert.equal(requests.length, 3); assert.equal(requests[2].model, 'fixture');
-    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').click();
+    await clickComposerButton(page, 'variable-tools');
     await page.waitForFunction(() => vm().uiTemplateUpdateStatus.state !== 'running');
     assert.equal((await state()).hp, 8);
     assert.equal((await state()).coins, 70);
@@ -75,7 +75,7 @@ try {
     await page.locator('.toast-item').filter({ hasText: /跳过/ }).waitFor();
     const beforeFailedRecalculation = await state();
     reply = '{"hp":"错类型"}';
-    await page.locator('[data-rph-workshop-composer-button="variable-tools"]').click();
+    await clickComposerButton(page, 'variable-tools');
     await page.waitForFunction(() => vm().uiTemplateUpdateStatus.state === 'error');
     assert.deepEqual(await state(), beforeFailedRecalculation);
     const repaired = await page.evaluate(() => {

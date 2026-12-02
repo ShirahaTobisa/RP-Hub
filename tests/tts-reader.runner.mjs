@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton } from './sync-195.helpers.mjs';
 
 // 朗读插件：读页面上显示的正文（对白、括号心理、星号动作、做成框的段落都读），跳过状态栏、折叠块、表格、代码和插图；
 // 长句切成不超过 60 字的小段；念到的段落标底色；朗读中再点一下停止；设置面板的开关、声音、按卡关掉某类框和预览；
@@ -88,11 +88,14 @@ try {
     await readButton.click();
     await page.waitForFunction(() => window.__tts.current);
     assert.equal(await readButton.getAttribute('title'), '停止朗读');
+    const menuItem = page.locator('[data-rph-workshop-composer-button="tts-reader"]');
+    assert.equal(await menuItem.textContent(), '停止朗读', 'the plugin menu item turns into stop while reading');
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.rph-tts-reading')].map((el) => el.textContent.trim())), ['清晨的阳光洒进教室。'],
         'the paragraph being read is highlighted');
     await finish();
     assert.equal(await page.locator('.rph-tts-reading').count(), 0);
     await page.waitForFunction(() => document.querySelector('[data-chat-index="0"] [data-rph-tts]').title === '朗读');
+    assert.equal(await menuItem.textContent(), '朗读最新回复');
     const first = await spoken();
     const text = first.map((item) => item.text).join('\n');
     for (const expected of ['清晨的阳光洒进教室。', '“早上好，今天也要加油哦。”她笑着说。', '（她心里其实有点紧张。）', '她轻轻推了推眼镜。', '（这段心理活动被做成了框，也要读。）']) {
@@ -172,7 +175,7 @@ try {
     await openSettings();
     for (const key of ['skipParens', 'skipActions', 'autoRead']) await panel.locator('label', { has: page.locator(`[data-k="${key}"]`) }).click();
     await page.keyboard.press('Escape');
-    said = await readAll(() => page.locator('[data-rph-workshop-composer-button="tts-reader"]').click());
+    said = await readAll(() => clickComposerButton(page, 'tts-reader'));
     assert.equal(said[0], '清晨的阳光洒进教室。');
     await reset();
     await readButton.click();

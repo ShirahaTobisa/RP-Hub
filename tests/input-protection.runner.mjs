@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton } from './sync-195.helpers.mjs';
 
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -30,7 +30,7 @@ try {
     }, harness.url);
     await page.goto(harness.url, { waitUntil: 'domcontentloaded' });
     const toggle = page.locator('[data-rph-workshop-composer-button="input-protection"]');
-    await toggle.waitFor({ timeout: 45000 });
+    await toggle.waitFor({ state: 'attached', timeout: 45000 });
     await page.evaluate(() => { globalThis.vm = () => { const app = document.querySelector('#app').__vue_app__; return (app._instance || app._container._vnode.component).proxy; }; });
     const send = async (text, model) => {
         await page.evaluate(async ({ text, model }) => { if (model) vm().settings.model = model; vm().userInput = text; await vm().sendMessage(); }, { text, model });
@@ -38,11 +38,15 @@ try {
         assert.equal(await page.evaluate(() => vm().chatHistory.at(-2).content), text);
         return requests.at(-1).messages;
     };
+    // 开着的时候「插件」按钮上亮一个小点，菜单收起也看得出；关着时没有。
+    const dot = () => page.evaluate(() => getComputedStyle(document.querySelector('[data-rph-workshop-composer-menu]'), '::after').content);
     assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(await dot(), 'none');
     let messages = await send('我先推开大门');
     assert.ok(messages.some(message => String(message.content).includes('我先推开大门')));
-    await toggle.click();
+    await clickComposerButton(page, 'input-protection');
     assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    assert.notEqual(await dot(), 'none');
     messages = await send('我走进了庭院');
     assert.ok(messages.findLast(message => message.role === 'user').content.includes('我走\u200b进了\u200b庭院\u200b'));
     assert.ok(messages.some(message => String(message.content).includes('世界书原文：庭院中有一棵槐树。')));

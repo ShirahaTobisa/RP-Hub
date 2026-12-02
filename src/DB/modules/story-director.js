@@ -8,7 +8,7 @@
     ];
 
     RPHubSDK.register({
-        id: 'story-director', name: '草稿与导演', version: '1.0.0', requiresApi: 10, hooks: true,
+        id: 'story-director', name: '草稿与导演', version: '1.0.1', requiresApi: 10, hooks: true,
         init(ctx) {
             const records = new Map();
             let activeScope = '', shownInput = '', scopeVersion = 0, inputVersion = 0;
@@ -189,7 +189,7 @@
                 } });
             }
             ctx.ui.addComposerButton({ label: '场景与导演', text: '导演', onClick: openDirector });
-            ctx.ui.addSidebarEntry({ label: '草稿与导演', onClick: openDirector });
+            ctx.ui.addSidebarEntry({ label: '场景与导演', onClick: openDirector });
 
             let press = null, suppressClick = null, pacePanel = null;
             const cancelPress = () => {

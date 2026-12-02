@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, root } from './sync-195.helpers.mjs';
+import { startHarness, initializeFixture, chromium, chrome, defaultUpstream, clickComposerButton, root } from './sync-195.helpers.mjs';
 
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -25,14 +25,14 @@ await page.addInitScript(() => { window.vm = () => {
         complete.set.call(this, held.has(this) ? event => { window.releaseDraft = () => fn.call(this, event); } : fn);
     } });
 });
-const ready = () => page.locator('[data-rph-workshop-composer-button="story-director"]').waitFor({ timeout: 45000 });
+const ready = () => page.locator('[data-rph-workshop-composer-button="story-director"]').waitFor({ state: 'attached', timeout: 45000 });
 const input = () => page.locator('textarea.island-input');
 const close = async () => {
     const panel = await page.locator('[data-rph-workshop-panel]').elementHandle();
     await page.locator('[data-rph-workshop-panel-close]').click();
     await page.waitForFunction(node => !node.isConnected, panel);
 };
-const director = () => page.locator('[data-rph-workshop-composer-button="story-director"]').click();
+const director = () => clickComposerButton(page, 'story-director');
 const flush = () => page.evaluate(async () => { await Vue.nextTick(); await RPHubSDK.flush(); });
 const saved = key => page.evaluate(async key => {
     const db = await new Promise((resolve, reject) => {

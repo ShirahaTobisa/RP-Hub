@@ -104,8 +104,11 @@ await ctx.persistence.track('import', async () => {
 - `toast(message, { kind })` 用页面自带的提示条显示消息。`kind` 可用 `info`、`success`、`warning`、`error`，不写时按 `error` 显示。
 - `addSidebarEntry({ label, onClick })` 登记插件入口。入口集中显示在「模块管理」面板顶部的“插件功能”里，不进导航菜单，插件再多导航也不会变长；点击时先关闭面板再调用 `onClick`。
 - `openPanel({ title, render(bodyEl) })` 打开弹窗。外观、进出场动画和深色模式都和页面原生弹窗一致；标题栏和关闭按钮由 loader 提供，点遮罩或按 Esc 也会关闭。同一时间只开一个插件面板。`render` 可以返回清理函数，面板关闭时调用。
-- `addComposerButton({ label, text, onClick })`（API 4）在输入框上方那排按钮（“快捷面板”所在行）加一个圆形按钮，
-  `text` 取前两个字显示，`label` 作为提示文字。页面重新渲染丢掉按钮时 loader 会补回。
+- `addComposerButton({ label, onClick })`（API 4）往输入框上方那排的「插件」按钮里加一项。那一排只多一个「插件」按钮，
+  点开是菜单，各插件的按钮都列在里面、按 `label` 显示全名，装多少个都不会把发送键挤出屏幕；页面重新渲染丢掉按钮时 loader 会补回。
+  点完默认收起菜单。按钮是开关时，插件自己在按钮上写 `aria-pressed`（用 `[data-rph-workshop-composer-button="插件 id"]` 找到它），
+  菜单里会显示「已开启 / 已关闭」，点完不收起；开着时「插件」按钮上亮一个小点。2026.12.01.2 及更早的加载器是把按钮直接排在那一排、只显示 `text` 的前两个字，
+  想让旧版上也好认可以继续传 `text`。
 - `addPage({ label, iconPaths, render })`（API 8）给完整的新功能用：导航菜单里多一个入口，点开像「设置」那样占满主区域；
   页面标题栏和手机上打开导航的按钮由加载器提供，插件在 `render(body)` 里画内容，可以返回一个清理函数，离开页面时调用。
   返回 `{ open() }`，可以用代码打开这个页面。每个插件只能有一个页面；普通插件仍用 `addSidebarEntry`，别让导航菜单变长。
@@ -131,6 +134,8 @@ await ctx.persistence.track('import', async () => {
 | `rph-ui-field` | 一个表单项（`label` 包住说明文字和输入框） |
 | `rph-ui-input` | 输入框、多行文本框 |
 | `rph-ui-check`，里面放 `input.settings-toggle-input.sr-only` 和 `span.settings-toggle` | 原生样式的开关（别用没加类名的勾选框） |
+| `rph-ui-checks` | 一组开关，两个一行排开 |
+| `rph-ui-inline`，可再加 `rph-ui-wrap` | 一行里放输入框和按钮；加 `rph-ui-wrap` 后，窄屏放不下时按钮换到下一行 |
 | `rph-ui-muted` | 次要说明文字 |
 | `rph-ui-note` | 带色条的提示块 |
 | `rph-ui-section` | 分组，里面的 `h3` 是小标题 |
