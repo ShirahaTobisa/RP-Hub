@@ -145,8 +145,9 @@ function buildInjectedBootstrap(updateInfo = null, mirrorBase = '', usage = fals
     // 分发端地址给模块管理的“工坊”用；分发端关闭时为空字符串。
     const safeMirrorBase = JSON.stringify(String(mirrorBase || '')).replace(/</g, '\\u003c');
     const diagnostics = JSON.stringify({ release: RPH_RELEASE_VERSION, upstream: updateInfo?.tag || CURRENT_UPSTREAM_VERSION, usage }).replace(/</g, '\\u003c');
+    // 后台生成脚本只在设置页开关开着时由模块管理加载，这里只给地址（打包时按内容改写 ?v=）。
 return `
-<script>window.RPH_R2_UPDATE_INFO=${safeInfo};window.RPH_R2_MIRROR_BASE=${safeMirrorBase};window.RPH_R2_DIAGNOSTICS=${diagnostics};</script>
+<script>window.RPH_R2_UPDATE_INFO=${safeInfo};window.RPH_R2_MIRROR_BASE=${safeMirrorBase};window.RPH_R2_DIAGNOSTICS=${diagnostics};window.RPH_CHAT_BACKGROUND_URL="/DB/chat-background.js?v=r2-bg-1";</script>
 <link rel="stylesheet" href="/DB/styles.css?v=r2-rebuild-1">
 <script src="/DB/ui-kit.js?v=r2-ui-1"></script>
 <script src="/DB/nav-adapter.js?v=sync-195"></script>

@@ -31,7 +31,8 @@ const deployEntries = [
     'DB/char-store.js',
     'DB/styles.css',
     'DB/image-module.js',
-    'DB/module-loader.js'
+    'DB/module-loader.js',
+    'DB/chat-background.js'
 ];
 const versionedAssets = [
     ['DB/styles.css', '/DB/styles.css'],
@@ -40,7 +41,8 @@ const versionedAssets = [
     ['DB/char-store.js', '/DB/char-store.js'],
     ['DB/bootstrap.js', '/DB/bootstrap.js'],
     ['DB/image-module.js', '/DB/image-module.js'],
-    ['DB/module-loader.js', '/DB/module-loader.js']
+    ['DB/module-loader.js', '/DB/module-loader.js'],
+    ['DB/chat-background.js', '/DB/chat-background.js']
 ];
 
 function runPackage() {

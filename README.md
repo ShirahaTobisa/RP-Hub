@@ -55,7 +55,7 @@ npm run build
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
-| `CF_API_TOKEN` | 密钥 | Cloudflare API 令牌，权限“帐户 → Cloudflare Pages → 编辑”，帐户资源只选站点所在帐户 |
+| `CF_API_TOKEN` | 密钥 | Cloudflare API 令牌，权限“帐户 → Cloudflare Pages → 编辑”和“帐户 → Workers 脚本 → 编辑”（一键更新用它装[后台聊天](docs/INSTALL.md#后台聊天)的服务），帐户资源只选站点所在帐户 |
 | `CF_ACCOUNT_ID` | 变量 | 站点所在帐户的 ID；或者给令牌加“帐户设置 → 读取”权限，由 Worker 自己查 |
 
 ## 部署与数据
@@ -70,7 +70,7 @@ npm run build
 
 | 插件文件 | 功能 |
 | --- | --- |
-| [chat-no-timeout.js](DB/modules/chat-no-timeout.js) | 聊天防超时：取消主聊天前端等待响应的超时，保留手动停止；可选后台生成，切到其他应用后继续、回到原对话补收，需要先[部署后台服务](docs/INSTALL.md#后台聊天)。首次导入需刷新两次。取消超时的功能参考柳贯一增强（作者苏萝萝） |
+| [chat-no-timeout.js](DB/modules/chat-no-timeout.js) | 聊天防超时：取消主聊天前端等待响应的超时，保留手动停止；首次导入需刷新两次，停用后刷新恢复。服务端主动断开仍会结束请求。功能参考柳贯一增强（作者苏萝萝） |
 | [input-protection.js](DB/modules/input-protection.js) | 发送内容保护：手动开启后，在本轮用户原话中插入不可见分隔符，保留聊天记录和世界书原文 |
 | [image-presence.js](DB/modules/image-presence.js) | 生图主角出镜：在生图设置中选择自然出镜、遮脸背影或第一视角 |
 | [local-jquery.js](DB/modules/local-jquery.js) | 本地 jQuery：状态栏和角色卡界面共用插件内置的 jQuery 3.7.1，免去这项外网加载 |

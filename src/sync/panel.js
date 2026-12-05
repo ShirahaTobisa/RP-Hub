@@ -568,7 +568,8 @@
             await flushAppState();
             updateProgress(30, `正在更新到 ${target.tag}…`);
             const result = await postSync({ action: 'self-update-apply', target: target.tag }, { timeoutMs: 180_000, retryCount: 0 });
-            reloadAfterDeploy(`测试版 ${result.version} 正在部署，`);
+            const chatJobs = result.chatJobs?.ready ? '后台生成服务已装好，' : result.chatJobs ? `后台生成服务没装上（${result.chatJobs.error}），` : '';
+            reloadAfterDeploy(`测试版 ${result.version} 正在部署，${chatJobs}`);
         });
     }
 
@@ -633,7 +634,67 @@
         grid.insertAdjacentHTML('afterend', '<p class="mt-3 text-xs text-gray-500">从官方 RP-Hub 迁移：在官方设置页点击「上传备份」获取密钥，再在这里点击「下载备份」输入，角色卡和聊天记录会合并到本机。</p>');
     }
 
+    // 「切到其他应用后继续生成」：只记在本机。开着时模块管理把外壳自带的 DB/chat-background.js 当内置模块加载，所以打开要刷新一次。
+    const CHAT_BACKGROUND_KEY = 'rp_hub_sync_chat_background_v1';
+
+    async function toggleChatBackground(input) {
+        if (!input.checked) {
+            localStorage.setItem(CHAT_BACKGROUND_KEY, '0');
+            return;
+        }
+        const service = await fetch('/api/rp-chat-jobs', { cache: 'no-store' }).then((response) => response.json()).catch(() => ({}));
+        if (service.available !== true) {
+            input.checked = false;
+            window.RPHubUI.toast('本站还没有装后台生成服务。给 Cloudflare 令牌加上「Workers 脚本：编辑」权限，再到「云同步 → 测试版更新」点一次更新就能装上。', { kind: 'error', duration: 6000 });
+            return;
+        }
+        localStorage.setItem(CHAT_BACKGROUND_KEY, '1');
+        window.RPHubUI.toast('已开启，页面即将刷新', { kind: 'success' });
+        // 先把脚本下进浏览器缓存：刷新后模块管理最多等 3 秒就挂载页面，网慢时现下会赶不上。
+        await Promise.all([flushAppState(), fetch(globalThis.RPH_CHAT_BACKGROUND_URL, { credentials: 'omit' })]).catch(() => { });
+        setTimeout(() => location.reload(), 800);
+    }
+
+    // 开关放进设置页「高级设置」的原生开关里；上游改版找不到时，在设置页最底下自己补一段。
+    function ensureChatBackgroundToggle() {
+        let row = document.querySelector('[data-rph-chat-background]');
+        if (!row) {
+            const title = [...document.querySelectorAll('.settings-card__title')].find((node) => node.textContent.trim() === '高级设置');
+            let grid = title?.closest('.settings-card')?.querySelector('.settings-toggle-row')?.parentElement;
+            if (!grid) {
+                const last = [...document.querySelectorAll('h4.settings-subheading')].pop()?.closest('.pt-6');
+                if (!last?.parentElement) return;
+                grid = document.createElement('div');
+                grid.className = 'pt-6 border-t border-gray-100 mt-6';
+                last.parentElement.appendChild(grid);
+            }
+            row = document.createElement('label');
+            row.className = 'settings-toggle-row group';
+            row.dataset.rphChatBackground = '';
+            // 指明这一行对应的是开关：不写的话，点文字会点到行里排在前面的「后台任务」按钮。
+            row.htmlFor = 'rph-chat-background-toggle';
+            row.innerHTML = '<span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">切到其他应用后继续生成</span><div class="relative inline-flex flex-none items-center"><input id="rph-chat-background-toggle" type="checkbox" class="settings-toggle-input sr-only"><div class="settings-toggle"></div></div>';
+            const input = row.querySelector('input');
+            input.checked = localStorage.getItem(CHAT_BACKGROUND_KEY) === '1';
+            input.addEventListener('change', () => toggleChatBackground(input));
+            grid.appendChild(row);
+        }
+        // 后台生成在跑时，开关旁给个按钮看待补收的任务；按钮在 label 里，点它不切换开关。
+        if (globalThis.RPH_CHAT_BACKGROUND_PANEL && !row.querySelector('button')) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'settings-action ml-auto flex-shrink-0 whitespace-nowrap';
+            button.textContent = '后台任务';
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                globalThis.RPH_CHAT_BACKGROUND_PANEL();
+            });
+            row.firstChild.after(button);
+        }
+    }
+
     function decorateSettingsView() {
+        ensureChatBackgroundToggle();
         ensureForkExportEntry();
         ensureCloudBackupEntry();
     }

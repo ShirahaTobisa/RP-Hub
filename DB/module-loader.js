@@ -216,14 +216,15 @@
         return workshopWrite('scripts', url, store => store.put(code, url));
     }
 
+    // 内置模块随外壳发布、地址带内容指纹，直接走浏览器缓存，不存进插件文件库。
     async function loadModuleSource(entry) {
-        const cached = await workshopTransaction('scripts', 'readonly', store => store.get(entry.url));
+        const cached = !entry.builtin && await workshopTransaction('scripts', 'readonly', store => store.get(entry.url));
         if (typeof cached === 'string' && cached.trim()) return cached;
-        if (!allowedUrl(entry.url)) throw new Error('插件文件缺失，请重新导入');
+        if (!entry.builtin && !allowedUrl(entry.url)) throw new Error('插件文件缺失，请重新导入');
         const response = await fetch(entry.url, { credentials: 'omit', signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error(`插件下载失败：HTTP ${response.status}`);
         const code = await response.text();
-        await saveModuleSource(entry.url, code);
+        if (!entry.builtin) await saveModuleSource(entry.url, code);
         return code;
     }
 
@@ -1631,7 +1632,7 @@
         };
         state.runtimesByUrl.set(entry.url, runtime);
         entry.lastStatus = '';
-        if (!allowedUrl(entry.url) && !entry.url.startsWith('rphub-file:')) {
+        if (!entry.builtin && !allowedUrl(entry.url) && !entry.url.startsWith('rphub-file:')) {
             setRuntimeStatus(runtime, 'load-error');
             return;
         }
@@ -1718,7 +1719,11 @@
     });
     state.installations = readInstallations();
     state.safeMode = new URLSearchParams(location.search).get('rph_safe_mode') === '1';
-    const enabled = state.installations.filter((entry) => entry.enabled);
+    // 设置页「切到其他应用后继续生成」开着时，外壳自带的后台生成当内置模块加载：不进插件列表，挂载前就位。
+    // 它已包含聊天防超时，这时跳过同名插件，免得两份都去改主聊天入口。
+    const builtin = localStorage.getItem('rp_hub_sync_chat_background_v1') === '1' && typeof globalThis.RPH_CHAT_BACKGROUND_URL === 'string'
+        ? [{ id: 'chat-background', url: globalThis.RPH_CHAT_BACKGROUND_URL, builtin: true, beforeMount: true, hooks: true }] : [];
+    const enabled = [...builtin, ...state.installations.filter((entry) => entry.enabled && !(builtin.length && entry.id === 'chat-no-timeout'))];
     state.runtimeActive = !state.safeMode && enabled.length > 0;
     if (state.runtimeActive) {
         if (enabled.some((entry) => entry.hooks)) installUiTemplateHooks();

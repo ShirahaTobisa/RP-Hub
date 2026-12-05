@@ -69,8 +69,10 @@ export async function startHarness({ upstream, assets = process.env.RPH_PACKAGE_
                     const html = (await fs.readFile(path.join(upstream, 'index.html'), 'utf8'))
                         .replace(/<meta name="rphub-presence-api"[^>]*>\s*/g, '')
                         .replace('<meta name="rphub-update-api"', `<meta name="${RP_HUB_CLOUD_BACKUP_META_NAME}"`);
-                    const scripts = ['ui-kit', 'nav-adapter', 'char-store', 'bootstrap', 'image-module', 'module-loader']
-                        .map(name => `<script src="/DB/${name}.js"></script>`).join('');
+                    // 后台生成脚本的地址和外壳注入的一样，由模块管理按设置页开关决定加不加载。
+                    const scripts = '<script>window.RPH_CHAT_BACKGROUND_URL="/DB/chat-background.js";</script>'
+                        + ['ui-kit', 'nav-adapter', 'char-store', 'bootstrap', 'image-module', 'module-loader']
+                            .map(name => `<script src="/DB/${name}.js"></script>`).join('');
                     response.end(shell ? html.replace('</head>', `<link rel="stylesheet" href="/DB/styles.css">${scripts}</head>`) : html);
                     return;
                 }

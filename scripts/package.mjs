@@ -20,7 +20,8 @@ const DEPLOY_ENTRIES = [
     'DB/char-store.js',
     'DB/styles.css',
     'DB/image-module.js',
-    'DB/module-loader.js'
+    'DB/module-loader.js',
+    'DB/chat-background.js'
 ];
 
 const APP_PATCH_IMPORT_NAMES = [
@@ -50,7 +51,8 @@ const VERSIONED_WORKER_ASSETS = [
     ['DB/char-store.js', '/DB/char-store.js'],
     ['DB/bootstrap.js', '/DB/bootstrap.js'],
     ['DB/image-module.js', '/DB/image-module.js'],
-    ['DB/module-loader.js', '/DB/module-loader.js']
+    ['DB/module-loader.js', '/DB/module-loader.js'],
+    ['DB/chat-background.js', '/DB/chat-background.js']
 ];
 
 // RPH 本体（上游提供的部分）。发版时用 --upstream latest 换成分发端最新收录（补丁预检通过）的上游版本，
@@ -317,6 +319,26 @@ function createZip(distRoot, releaseRoot, version) {
     }
 }
 
+// 可选的后台聊天 Worker：源码和部署参数随发布包走，参数只在 wrangler.toml 写一份。
+function readChatJobs() {
+    const root = path.join(sourceRoot, 'workers', 'chat-jobs');
+    const toml = fs.readFileSync(path.join(root, 'wrangler.toml'), 'utf8');
+    const pick = (pattern) => {
+        const value = toml.match(pattern)?.[1];
+        if (!value) throw new Error(`workers/chat-jobs/wrangler.toml is missing ${pattern}.`);
+        return value;
+    };
+    return {
+        name: pick(/^name = "([^"]+)"/m),
+        binding: pick(/^\[\[durable_objects\.bindings\]\]\r?\nname = "([^"]+)"/m),
+        className: pick(/^class_name = "([^"]+)"/m),
+        compatibilityDate: pick(/^compatibility_date = "([^"]+)"/m),
+        compatibilityFlags: JSON.parse(pick(/^compatibility_flags = (\[[^\]]*\])/m)),
+        tag: pick(/^tag = "([^"]+)"/m),
+        script: fs.readFileSync(path.join(root, 'worker.js'), 'utf8')
+    };
+}
+
 // 自部署发布包：外壳原文 + 其余文件的 base64，站点拿到后可直接按 Cloudflare Pages 上传格式部署。
 function createReleaseBundle(distRoot, releaseRoot, version) {
     const assets = listFiles(distRoot)
@@ -329,7 +351,8 @@ function createReleaseBundle(distRoot, releaseRoot, version) {
         format: 'rph-release-bundle-v1',
         version,
         worker: fs.readFileSync(path.join(distRoot, '_worker.js'), 'utf8'),
-        assets
+        assets,
+        chatJobs: readChatJobs()
     }));
     return bundlePath;
 }

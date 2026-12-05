@@ -8,8 +8,10 @@ const page = await context.newPage();
 const jobs = new Map();
 const errors = [];
 let starts = 0, postRequests = 0, stops = 0, healthChecks = 0, healthStatus = 200, missingGets = 0, deniedStops = 0;
-let heartbeatReads = false, heartbeatGets = 0;
+let heartbeatReads = false, heartbeatGets = 0, serviceAvailable = true;
+const requested = [];
 page.on('pageerror', error => errors.push(error.message));
+page.on('request', request => requested.push(new URL(request.url()).pathname));
 
 function append(job, delta, finish = null) {
     if (job.state !== 'running') return;
@@ -28,10 +30,13 @@ async function until(check, message) {
     }
     throw new Error(`Timed out: ${message}`);
 }
+// 后台生成是外壳自带的内置模块，初始化到挂出「后台任务」面板时就绪。
 async function waitReady() {
-    await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__ &&
-        JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1') || '[]').find(entry => entry.id === 'chat-no-timeout')?.lastStatus === 'ok', null, { timeout: 45000 });
+    await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__ && typeof window.RPH_CHAT_BACKGROUND_PANEL === 'function', null, { timeout: 45000 });
 }
+const setView = view => page.evaluate(value => { vm().currentView = value; }, view);
+const toggleRow = page.locator('[data-rph-chat-background]');
+const clickToggle = () => toggleRow.getByText('切到其他应用后继续生成').click();
 async function send(text, expected) {
     await page.evaluate(value => { vm().userInput = value; vm().sendMessage(); }, text);
     return until(() => jobs.size === expected && [...jobs.values()].at(-1), `job ${expected}`);
@@ -42,6 +47,8 @@ try {
         const request = route.request();
         const url = new URL(request.url());
         const match = url.pathname.match(/^\/api\/rp-chat-jobs\/([^/]+)(\/stop)?$/);
+        // 和外壳一样：不带同步密码只回答装没装服务（设置页开关用）。
+        if (!match && request.headers()['x-rp-sync-password'] === undefined) return route.fulfill({ json: { ok: true, available: serviceAvailable } });
         if (request.headers()['x-rp-sync-password'] !== 'background-test-password') {
             if (match?.[2]) deniedStops++;
             return route.fulfill({ status: 401, json: { ok: false, error: '同步密码错误' } });
@@ -92,11 +99,7 @@ try {
     await initializeFixture(page);
     await page.evaluate(async base => {
         localStorage.setItem('roleplay_hub_update_id', '9999999990');
-        localStorage.setItem('rph_mod_chat-no-timeout::background-enabled', '1');
         localStorage.setItem('rp_hub_sync_password_v1', 'background-test-password');
-        localStorage.setItem('rp_hub_workshop_modules_v1', JSON.stringify([
-            { id: 'chat-no-timeout', url: base + '/DB/modules/chat-no-timeout.js', enabled: true, hooks: true, beforeMount: true }
-        ]));
         const uuid = 'background-card', user = { uuid: 'u', name: '用户', person: 'second' }, db = await fixture.db();
         await fixture.write(db, [
             ['rp_hub_character_index', { order: [uuid] }],
@@ -108,7 +111,49 @@ try {
         db.close();
     }, harness.url);
     await page.goto(harness.url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__, null, { timeout: 45000 });
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    assert.ok(!requested.some(path => path.includes('chat-background')), 'switch off must not load the background script');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-rph-workshop-module-script]').length), 0);
+    assert.equal(await page.evaluate(() => typeof window.RPH_CHAT_BACKGROUND_PANEL), 'undefined');
+    assert.ok(!await page.evaluate(() => (localStorage.getItem('rp_hub_workshop_modules_v1') || '').includes('chat-background')),
+        'the built-in module must never be written into the plugin list');
+    console.log('PASS switch off with no plugins loads nothing extra');
+
+    await setView('settings');
+    await toggleRow.waitFor();
+    assert.deepEqual(await page.evaluate(() => {
+        const row = document.querySelector('[data-rph-chat-background]');
+        return { card: row.closest('.settings-card')?.querySelector('.settings-card__title')?.textContent.trim(),
+            nativeRows: row.parentElement.querySelectorAll('label.settings-toggle-row').length > 1,
+            checked: row.querySelector('input.settings-toggle-input').checked, buttons: row.querySelectorAll('button').length };
+    }), { card: '高级设置', nativeRows: true, checked: false, buttons: 0 });
+    serviceAvailable = false;
+    await clickToggle();
+    await page.getByText(/本站还没有装后台生成服务/).first().waitFor();
+    assert.equal(await toggleRow.locator('input').isChecked(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('rp_hub_sync_chat_background_v1')), null);
+    console.log('PASS settings switch sits among the native advanced toggles and springs back without the service');
+
+    // 同时装着 1.0 的聊天防超时：开关开着时跳过它，后台生成照常。
+    serviceAvailable = true;
+    await page.evaluate(base => localStorage.setItem('rp_hub_workshop_modules_v1', JSON.stringify([
+        { id: 'chat-no-timeout', url: base + '/DB/modules/chat-no-timeout.js', enabled: true, hooks: true, beforeMount: true }
+    ])), harness.url);
+    const reloaded = page.waitForEvent('load');
+    await clickToggle();
+    await page.getByText('已开启，页面即将刷新').first().waitFor();
+    requested.length = 0;
+    await reloaded;
     await waitReady();
+    assert.equal(await page.evaluate(() => localStorage.getItem('rp_hub_sync_chat_background_v1')), '1');
+    assert.ok(requested.some(path => path === '/DB/chat-background.js'), 'switch on must load the background script');
+    assert.ok(!requested.some(path => path.endsWith('/chat-no-timeout.js')), 'the timeout plugin must be skipped while the built-in module runs');
+    assert.ok(!await page.evaluate(() => localStorage.getItem('rp_hub_workshop_modules_v1').includes('chat-background')));
+    await setView('settings');
+    await toggleRow.locator('button', { hasText: '后台任务' }).waitFor();
+    assert.equal(await toggleRow.locator('input').isChecked(), true);
+    await setView('chat');
 
     const first = await send('第一轮', 1);
     append(first, { content: '第一段', reasoning_content: '先想' });
@@ -206,19 +251,18 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitReady();
     const openPanel = async () => {
-        await page.evaluate(() => [...document.querySelectorAll('.app-nav-trigger')].find(trigger => trigger.offsetParent)?.click());
-        await page.locator('[data-rph-workshop-manager-entry]').waitFor({ state: 'attached' });
-        await page.evaluate(() => document.querySelector('[data-rph-workshop-manager-entry]').click());
-        await page.locator('[data-rph-workshop-launcher] button', { hasText: '聊天防超时' }).click();
+        await setView('settings');
+        await toggleRow.locator('button', { hasText: '后台任务' }).click();
     };
     await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
     await openPanel();
     const panel = page.locator('[data-rph-workshop-panel-body]');
     await panel.getByText(/补收失败：同步密码错误/).waitFor();
     assert.ok(!await panel.textContent().then(text => text.includes('切回原角色、原分支后补收')));
-    assert.equal(await panel.locator('.settings-toggle-input + .settings-toggle').count(), 1);
+    assert.equal(await panel.locator('.settings-toggle-input').count(), 0, 'the switch lives on the settings page');
     assert.equal(await panel.locator('button.modal-primary-button.rph-ui-button', { hasText: '检查服务并补收' }).count(), 1);
-    await panel.locator('label', { hasText: '切到其他应用后继续生成' }).click();
+    assert.equal(await toggleRow.locator('input').isChecked(), true, 'opening the panel must not flip the switch');
+    await page.locator('[data-rph-workshop-panel-close]').click();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitReady();
     await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
@@ -229,13 +273,24 @@ try {
     await panel.getByText(/本机对话已放开。停止未送达后台：同步密码错误。可关闭后台生成/).waitFor();
     assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
     await page.locator('[data-rph-workshop-panel-close]').click();
+    // 设置页关掉开关：不用刷新，下一条就按普通聊天发；刷新后不再加载后台生成，装着的聊天防超时照常启用。
+    await clickToggle();
+    await page.waitForFunction(() => localStorage.getItem('rp_hub_sync_chat_background_v1') === '0');
+    await setView('chat');
     let directRequests = 0;
     await context.route('**/v1/chat/completions', route => {
         directRequests++;
         return route.fulfill({ json: { choices: [{ message: { role: 'assistant', content: '普通聊天正常回复' }, finish_reason: 'stop' }] } });
     });
     for (const reload of [false, true]) {
-        if (reload) { await page.reload({ waitUntil: 'domcontentloaded' }); await waitReady(); }
+        if (reload) {
+            requested.length = 0;
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__ &&
+                JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1') || '[]').find(entry => entry.id === 'chat-no-timeout')?.lastStatus === 'ok', null, { timeout: 45000 });
+            assert.ok(!requested.some(path => path.includes('chat-background')), 'switch off must stop loading the background script');
+            assert.equal(await page.evaluate(() => typeof window.RPH_CHAT_BACKGROUND_PANEL), 'undefined');
+        }
         await page.evaluate(() => { vm().userInput = '继续普通聊天'; return vm().sendMessage(); });
         await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === '普通聊天正常回复');
     }
@@ -244,7 +299,7 @@ try {
     assert.equal(fifth.state, 'running', 'failed stop must not be reported as server cancellation');
     assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
     assert.deepEqual(errors, []);
-    console.log('PASS rejected stop unlocks local chat, retains partial text and uses RPH panel controls');
+    console.log('PASS rejected stop unlocks local chat, retains partial text, and switching off falls back to ordinary chat');
 } finally {
     await context.close();
     await browser.close();

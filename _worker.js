@@ -145,8 +145,9 @@ function buildInjectedBootstrap(updateInfo = null, mirrorBase = '', usage = fals
     // 分发端地址给模块管理的“工坊”用；分发端关闭时为空字符串。
     const safeMirrorBase = JSON.stringify(String(mirrorBase || '')).replace(/</g, '\\u003c');
     const diagnostics = JSON.stringify({ release: RPH_RELEASE_VERSION, upstream: updateInfo?.tag || CURRENT_UPSTREAM_VERSION, usage }).replace(/</g, '\\u003c');
+    // 后台生成脚本只在设置页开关开着时由模块管理加载，这里只给地址（打包时按内容改写 ?v=）。
 return `
-<script>window.RPH_R2_UPDATE_INFO=${safeInfo};window.RPH_R2_MIRROR_BASE=${safeMirrorBase};window.RPH_R2_DIAGNOSTICS=${diagnostics};</script>
+<script>window.RPH_R2_UPDATE_INFO=${safeInfo};window.RPH_R2_MIRROR_BASE=${safeMirrorBase};window.RPH_R2_DIAGNOSTICS=${diagnostics};window.RPH_CHAT_BACKGROUND_URL="/DB/chat-background.js?v=r2-bg-1";</script>
 <link rel="stylesheet" href="/DB/styles.css?v=r2-rebuild-1">
 <script src="/DB/ui-kit.js?v=r2-ui-1"></script>
 <script src="/DB/nav-adapter.js?v=sync-195"></script>
@@ -3098,7 +3099,7 @@ async function cfApi(path, token, init = {}) {
     const data = await response.json().catch(() => null);
     if (!data?.success) {
         const detail = (data?.errors || []).map((item) => item?.message).filter(Boolean).join('；') || `HTTP ${response.status}`;
-        throw createHttpError(`Cloudflare 接口调用失败（${path.split('?')[0]}）：${detail}`, 502);
+        throw Object.assign(createHttpError(`Cloudflare 接口调用失败（${path.split('?')[0]}）：${detail}`, 502), { cfStatus: response.status });
     }
     return data.result;
 }
@@ -3184,6 +3185,29 @@ async function deployReleaseBundle(target, bundle) {
     return { id: deployment.id, url: deployment.url, uploaded: uploads.length };
 }
 
+// 可选的后台聊天服务：令牌带「Workers 脚本：编辑」权限时，建好（或更新）独立 Worker 并绑到本站；要在创建部署之前做，绑定才会生效。
+async function ensureChatJobs(target, spec) {
+    const findNamespace = async () => (await cfApi(`/accounts/${target.account}/workers/durable_objects/namespaces?per_page=1000`, target.token))
+        .find((item) => item.script === spec.name && item.class === spec.className);
+    const existing = await findNamespace();
+    const form = new FormData();
+    form.set('metadata', JSON.stringify({
+        main_module: 'worker.js',
+        compatibility_date: spec.compatibilityDate,
+        compatibility_flags: spec.compatibilityFlags,
+        bindings: [{ type: 'durable_object_namespace', name: spec.binding, class_name: spec.className }],
+        // 类只能登记一次：已经有了就不再带迁移。
+        ...(existing ? {} : { migrations: { new_tag: spec.tag, steps: [{ new_sqlite_classes: [spec.className] }] } })
+    }));
+    form.set('worker.js', new File([spec.script], 'worker.js', { type: 'application/javascript+module' }));
+    await cfApi(`/accounts/${target.account}/workers/scripts/${spec.name}`, target.token, { method: 'PUT', body: form });
+    const namespace = existing || await findNamespace();
+    await cfApi(`/accounts/${target.account}/pages/projects/${target.project}`, target.token, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ deployment_configs: { production: { durable_object_namespaces: { [spec.binding]: { namespace_id: namespace.id } } } } })
+    });
+}
+
 async function handleSelfUpdateStatus(env) {
     const { base, versions } = await fetchTestReleaseManifest(env);
     const latest = versions[0]?.tag || '';
@@ -3214,8 +3238,11 @@ async function handleSelfUpdateApply(request, env, body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (await sha256Bytes(bytes) !== version.bundle.sha256) return error('更新包校验失败，已取消更新。', 502);
     const bundle = validateReleaseBundle(JSON.parse(new TextDecoder().decode(bytes)), version.tag);
+    // 后台服务装不上（多半是旧令牌没有权限）只带回原因，不挡站点更新。
+    const chatJobs = !bundle.chatJobs ? undefined : await ensureChatJobs(target, bundle.chatJobs).then(() => ({ ready: true }),
+        (error) => ({ ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「Workers 脚本：编辑」权限' : error.message }));
     const deployment = await deployReleaseBundle(target, bundle);
-    return json({ ok: true, version: version.tag, deployment });
+    return json({ ok: true, version: version.tag, deployment, chatJobs });
 }
 
 // 回退到当前生产部署之前的那一次部署。

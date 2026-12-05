@@ -7,7 +7,7 @@ const MIRROR = 'https://mirror.test';
 const PASSWORD = 'fixture-sync-password';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-const bundleText = JSON.stringify({
+let bundleText = JSON.stringify({
     format: 'rph-release-bundle-v1',
     version: '2026.10.09.2',
     worker: "export default { fetch() { return new Response('new'); } };",
@@ -33,6 +33,8 @@ const resetMirror = () => {
 
 const calls = [];
 let accounts = [];
+let workersAllowed = true;
+const namespaces = [];
 const ok = (result) => Response.json({ success: true, result });
 globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
@@ -51,6 +53,14 @@ globalThis.fetch = async (input, init = {}) => {
             { name: 'rph', subdomain: 'rph-8me.pages.dev', domains: ['rph-8me.pages.dev', 'rph.example'], production_branch: 'main', canonical_deployment: { id: 'dep-current' } }
         ] : []);
     }
+    if (path === '/accounts/acc-1/workers/durable_objects/namespaces') {
+        return workersAllowed ? ok(namespaces) : Response.json({ success: false, errors: [{ message: 'Authentication error' }] }, { status: 403 });
+    }
+    if (path === '/accounts/acc-1/workers/scripts/rp-hub-chat-jobs' && init.method === 'PUT') {
+        if (!namespaces.length) namespaces.push({ id: 'ns-1', script: 'rp-hub-chat-jobs', class: 'ChatJob' });
+        return ok({});
+    }
+    if (path === '/accounts/acc-1/pages/projects/rph' && init.method === 'PATCH') return ok({});
     if (path === '/accounts/acc-1/pages/projects/rph/upload-token') return ok({ jwt: 'upload-jwt' });
     if (path === '/pages/assets/check-missing') {
         assert.equal(init.headers.authorization, 'Bearer upload-jwt');
@@ -140,3 +150,39 @@ calls.length = 0;
 result = await call('self-update-rollback', { ...baseEnv, CF_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: 'acc-1' });
 assert.deepEqual(result.body, { ok: true, deployment: { id: 'dep-previous', url: 'https://dep-previous.rph-8me.pages.dev' } });
 console.log('PASS rollback switches to the deployment before the current one');
+
+// 发布包带后台聊天服务时：令牌有权限就建 Worker 并绑到站点，没有权限就带回原因，都不挡更新。
+const chatJobs = { name: 'rp-hub-chat-jobs', binding: 'RP_CHAT_JOBS', className: 'ChatJob', compatibilityDate: '2026-07-15',
+    compatibilityFlags: ['durable_object_io_tasks_prevent_eviction'], tag: 'v1', script: 'export class ChatJob {}' };
+bundleText = JSON.stringify({ ...JSON.parse(bundleText), chatJobs });
+resetMirror();
+const applyWithChatJobs = async () => {
+    calls.length = 0;
+    result = await call('self-update-apply', { ...baseEnv, CF_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: 'acc-1' });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const upload = cfCalls().find((item) => item.url.endsWith('/workers/scripts/rp-hub-chat-jobs'));
+    return { upload, metadata: upload && JSON.parse(upload.init.body.get('metadata')),
+        bind: cfCalls().findIndex((item) => item.init.method === 'PATCH'),
+        deploy: cfCalls().findIndex((item) => item.url.endsWith('/deployments') && item.init.method === 'POST') };
+};
+let applied = await applyWithChatJobs();
+assert.deepEqual(result.body.chatJobs, { ready: true });
+assert.deepEqual(applied.metadata, { main_module: 'worker.js', compatibility_date: '2026-07-15', compatibility_flags: ['durable_object_io_tasks_prevent_eviction'],
+    bindings: [{ type: 'durable_object_namespace', name: 'RP_CHAT_JOBS', class_name: 'ChatJob' }],
+    migrations: { new_tag: 'v1', steps: [{ new_sqlite_classes: ['ChatJob'] }] } });
+assert.equal(await applied.upload.init.body.get('worker.js').text(), 'export class ChatJob {}');
+assert.deepEqual(JSON.parse(cfCalls()[applied.bind].init.body),
+    { deployment_configs: { production: { durable_object_namespaces: { RP_CHAT_JOBS: { namespace_id: 'ns-1' } } } } });
+assert.ok(applied.bind >= 0 && applied.bind < applied.deploy, 'the binding must be set before the deployment is created');
+applied = await applyWithChatJobs();
+assert.equal(applied.metadata.migrations, undefined, 'an existing class must not be migrated again');
+assert.deepEqual(result.body.chatJobs, { ready: true });
+console.log('PASS apply installs the chat worker once, binds it before deploying and later only updates it');
+
+workersAllowed = false;
+applied = await applyWithChatJobs();
+assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「Workers 脚本：编辑」权限' });
+assert.equal(applied.upload, undefined);
+assert.equal(applied.bind, -1);
+assert.ok(applied.deploy >= 0);
+console.log('PASS a token without Workers permission still updates the site and reports why the chat worker was not installed');

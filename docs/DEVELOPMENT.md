@@ -55,7 +55,7 @@ npm run test:browser
 
 ## 维护约定
 
-后台聊天的 Pages 入口在 `src/server/chat-jobs.js`，独立 Worker 源码在 `workers/chat-jobs/worker.js`。Pages 只做登录、目标地址和请求头校验，原样流转请求正文，避免在免费计划 10 ms CPU 内反复解析长上下文；Durable Object 有界读取正文、保持模型连接、批量保存结果。Worker 默认 HTTP 入口返回 404，只通过绑定访问任务。
+后台聊天（设置页「切到其他应用后继续生成」）的页面端在 `src/DB/chat-background.js`，生成 `DB/chat-background.js`，随外壳发布、地址由 `buildInjectedBootstrap` 注入；开关只记在本机 `rp_hub_sync_chat_background_v1`，界面在 `src/sync/panel.js`，开着时 `src/workshop/runtime.js` 把它当内置模块在挂载前加载（不进插件列表，并跳过工坊的聊天防超时插件，它已包含取消超时），关着时页面不加载它。Pages 入口在 `src/server/chat-jobs.js`，独立 Worker 源码在 `workers/chat-jobs/worker.js`。Pages 只做登录、目标地址和请求头校验，原样流转请求正文，避免在免费计划 10 ms CPU 内反复解析长上下文；Durable Object 有界读取正文、保持模型连接、批量保存结果。Worker 默认 HTTP 入口返回 404，只通过绑定访问任务。
 
 `npm run test:chat-background` 使用本地 workerd 和真实 Chrome：分别检查后台断开 30 秒以上后的继续生成、停止与实例重启，以及网页冻结、断网、重载后的补收。模型由本机模拟，不使用真实密钥、不调用付费接口。它验证本地运行时和浏览器行为；手机系统切应用、Cloudflare 云上运行仍需要部署后验收。普通聊天防超时另跑 `node tests/chat-no-timeout.runner.mjs`。
 

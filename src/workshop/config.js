@@ -216,14 +216,15 @@
         return workshopWrite('scripts', url, store => store.put(code, url));
     }
 
+    // 内置模块随外壳发布、地址带内容指纹，直接走浏览器缓存，不存进插件文件库。
     async function loadModuleSource(entry) {
-        const cached = await workshopTransaction('scripts', 'readonly', store => store.get(entry.url));
+        const cached = !entry.builtin && await workshopTransaction('scripts', 'readonly', store => store.get(entry.url));
         if (typeof cached === 'string' && cached.trim()) return cached;
-        if (!allowedUrl(entry.url)) throw new Error('插件文件缺失，请重新导入');
+        if (!entry.builtin && !allowedUrl(entry.url)) throw new Error('插件文件缺失，请重新导入');
         const response = await fetch(entry.url, { credentials: 'omit', signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error(`插件下载失败：HTTP ${response.status}`);
         const code = await response.text();
-        await saveModuleSource(entry.url, code);
+        if (!entry.builtin) await saveModuleSource(entry.url, code);
         return code;
     }
 

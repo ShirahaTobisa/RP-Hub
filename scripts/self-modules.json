@@ -58,6 +58,9 @@
   "DB/nav-adapter.js": [
     "src/DB/nav-adapter.js"
   ],
+  "DB/chat-background.js": [
+    "src/DB/chat-background.js"
+  ],
   "DB/app-patches.mjs": [
     "src/DB/app-patches.mjs"
   ],
