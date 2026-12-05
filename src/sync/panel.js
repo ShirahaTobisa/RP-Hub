@@ -568,8 +568,8 @@
             await flushAppState();
             updateProgress(30, `正在更新到 ${target.tag}…`);
             const result = await postSync({ action: 'self-update-apply', target: target.tag }, { timeoutMs: 180_000, retryCount: 0 });
-            const chatJobs = result.chatJobs?.ready ? '后台生成服务已装好，' : result.chatJobs ? `后台生成服务没装上（${result.chatJobs.error}），` : '';
-            reloadAfterDeploy(`测试版 ${result.version} 正在部署，${chatJobs}`);
+            const chatJobs = result.chatJobs?.ready === false ? `后台生成服务安装失败：${result.chatJobs.error}。` : '';
+            reloadAfterDeploy(`${chatJobs}测试版 ${result.version} 正在部署，`);
         });
     }
 
@@ -642,10 +642,10 @@
             localStorage.setItem(CHAT_BACKGROUND_KEY, '0');
             return;
         }
-        const service = await fetch('/api/rp-chat-jobs', { cache: 'no-store' }).then((response) => response.json()).catch(() => ({}));
-        if (service.available !== true) {
+        const service = await fetch('/api/rp-chat-jobs', { cache: 'no-store' }).then((response) => response.json()).catch(() => null);
+        if (service?.available !== true) {
             input.checked = false;
-            window.RPHubUI.toast('本站还没有装后台生成服务。给 Cloudflare 令牌加上「Workers 脚本：编辑」权限，再到「云同步 → 测试版更新」点一次更新就能装上。', { kind: 'error', duration: 6000 });
+            window.RPHubUI.toast(service ? '站点未安装后台生成服务，请为令牌添加「帐户 → Workers 脚本 → 编辑」权限后更新测试版' : '网络连接失败，请稍后重试', { kind: 'error', duration: 6000 });
             return;
         }
         localStorage.setItem(CHAT_BACKGROUND_KEY, '1');

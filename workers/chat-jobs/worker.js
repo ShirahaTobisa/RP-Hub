@@ -28,7 +28,7 @@ async function readRequestBody(request) {
             const item = await reader.read();
             if (item.done) break;
             length += item.value.byteLength;
-            if (length > MAX_BYTES) throw Object.assign(new Error('请求正文超过 8 MiB'), { status: 413 });
+            if (length > MAX_BYTES) throw Object.assign(new Error('请求内容超过 8 MB'), { status: 413 });
             parts.push(decoder.decode(item.value, { stream: true }));
         }
         parts.push(decoder.decode());
@@ -49,7 +49,7 @@ export class ChatJob extends DurableObject {
         this.length = 0;
         for (const part of this.sql.exec('SELECT offset, data FROM parts ORDER BY offset')) {
             const data = new Uint8Array(part.data);
-            if (part.offset !== this.length || this.length + data.length > MAX_BYTES) throw new Error('聊天任务数据不完整');
+            if (part.offset !== this.length || this.length + data.length > MAX_BYTES) throw new Error('回复数据校验失败');
             this.ensureCapacity(this.length + data.length);
             this.bytes.set(data, this.length);
             this.length += data.length;
@@ -59,7 +59,7 @@ export class ChatJob extends DurableObject {
         this.savedMetadata = this.job ? this.metadata() : '';
         if (this.job?.state === 'running') {
             this.job.state = 'interrupted';
-            this.job.error = '后台任务中断，请重新生成';
+            this.job.error = '后台生成已中断，请重新生成';
             this.persist();
         }
     }
@@ -95,10 +95,10 @@ export class ChatJob extends DurableObject {
     }
     async fetch(request) {
         const token = request.headers.get('x-rph-chat-token') || '';
-        if (!/^[0-9a-f]{64}$/i.test(token)) return result({ ok: false, error: '任务凭据无效' }, 401);
+        if (!/^[0-9a-f]{64}$/i.test(token)) return result({ ok: false, error: '后台任务已失效，请重新发送' }, 401);
         const hash = await tokenHash(token);
         const url = new URL(request.url);
-        if (this.job && hash !== this.job.token) return result({ ok: false, error: '任务凭据无效' }, 401);
+        if (this.job && hash !== this.job.token) return result({ ok: false, error: '后台任务已失效，请重新发送' }, 401);
         if (request.method === 'POST' && url.pathname === '/') {
             let options;
             try {
@@ -106,12 +106,12 @@ export class ChatJob extends DurableObject {
                 options.body = await readRequestBody(request);
             } catch (e) { return result({ ok: false, error: e.status === 413 ? e.message : '任务请求格式无效' }, e.status === 413 ? 413 : 400); }
             // 读取请求正文时可能有其他启动或停止请求先到。
-            if (this.job) return hash === this.job.token ? result({ ok: true, state: this.job.state }, 202) : result({ ok: false, error: '任务凭据无效' }, 401);
+            if (this.job) return hash === this.job.token ? result({ ok: true, state: this.job.state }, 202) : result({ ok: false, error: '后台任务已失效，请重新发送' }, 401);
             this.job = { token: hash, state: 'running', status: 0, content_type: '', error: '' };
             this.persist();
             this.abort = new AbortController();
             try { await this.ctx.storage.setAlarm(Date.now() + LIFETIME); }
-            catch (e) { this.job.state = 'failed'; this.job.error = '后台任务无法设置清理时间'; this.persist(); throw e; }
+            catch (e) { this.job.state = 'failed'; this.job.error = '后台任务创建失败'; this.persist(); throw e; }
             if (this.job.state !== 'running') return result({ ok: true, state: this.job.state }, 202);
             this.ctx.waitUntil(this.run(options));
             return result({ ok: true, state: 'running' }, 202);
@@ -133,13 +133,13 @@ export class ChatJob extends DurableObject {
         if (!this.job) return result({ ok: false, error: '任务不存在' }, 404);
         if (request.method === 'GET' && url.pathname === '/') {
             const raw = url.searchParams.get('offset') || '0';
-            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) return result({ ok: false, error: '读取位置无效' }, 400);
+            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) return result({ ok: false, error: '回复数据校验失败' }, 400);
             const offset = Number(raw), nextOffset = Math.min(this.length, offset + PAGE_BYTES);
             if (offset > this.length) {
-                if (this.job.state !== 'interrupted') return result({ ok: false, error: '读取位置无效' }, 400);
+                if (this.job.state !== 'interrupted') return result({ ok: false, error: '回复数据校验失败' }, 400);
                 return result({ ok: true, state: 'interrupted', status: this.job.status,
                     headers: this.job.content_type ? [['content-type', this.job.content_type]] : [],
-                    offset, nextOffset: offset, data: '', error: '后台重启，已保留页面收到的内容，请重新生成' });
+                    offset, nextOffset: offset, data: '', error: '后台生成已中断，请重新生成' });
             }
             return result({ ok: true, state: this.job.state, status: this.job.status,
                 headers: this.job.content_type ? [['content-type', this.job.content_type]] : [],
@@ -156,21 +156,21 @@ export class ChatJob extends DurableObject {
                     this.persist();
                     timer = setTimeout(flush, 5000);
                 }
-                catch (e) { failure = '保存后台结果失败'; this.abort.abort(); }
+                catch (e) { failure = '保存回复失败'; this.abort.abort(); }
             };
             timer = setTimeout(flush, 5000);
-            deadline = setTimeout(() => { failure = '后台生成超过 30 分钟'; this.abort.abort(); }, TIMEOUT);
+            deadline = setTimeout(() => { failure = '后台生成超过 30 分钟，已停止'; this.abort.abort(); }, TIMEOUT);
             let response;
             try {
                 // Workers 不支持 redirect: 'error'；手动接收并拒绝 3xx，不能跟随到未校验地址。
                 response = await fetch(options.url, { method: 'POST', headers: options.headers, body: options.body, redirect: 'manual', signal: this.abort.signal });
             } catch (e) {
-                if (!failure && this.job.state === 'running') failure = `请求上游失败（包括不允许的重定向）：${e.message}`;
+                if (!failure && this.job.state === 'running') failure = `连接 API 失败：${e.message}`;
                 throw e;
             }
             if (response.status >= 300 && response.status < 400) {
                 await response.body?.cancel();
-                throw new Error('上游返回重定向，后台任务不允许重定向');
+                throw new Error('API 地址返回了重定向，请填写最终地址');
             }
             if (this.job.state !== 'running') { await response.body?.cancel(); return; }
             this.job.status = response.status;
@@ -183,7 +183,7 @@ export class ChatJob extends DurableObject {
                         if (this.job.state !== 'running') break;
                         if (part.done) break;
                         if (this.length + part.value.byteLength > MAX_BYTES) {
-                            failure = '后台生成结果超过 8 MiB';
+                            failure = '回复超过 8 MB，已停止';
                             this.abort.abort();
                             break;
                         }

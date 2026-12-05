@@ -10,7 +10,7 @@
                 let source = String(options.setup);
                 // 官方已在 app.js 顶层解构客户端；柳贯一可能已把它改成从 window 取。
                 const call = /return ((?:window\.RPHubApiClient\.)?requestChatCompletion)\(\{/g;
-                if (source.match(call)?.length !== 1) throw new Error('未找到主聊天请求入口');
+                if (source.match(call)?.length !== 1) throw new Error('与当前官方版本不兼容');
                 source = source.replace(call, 'return (options.rphChatNoTimeout || $1)({');
                 // 后台补收仍走官方生成流程，只补上任务归属和存盘标记。
                 try {
@@ -27,7 +27,7 @@
                     let patched = source;
                     for (const [pattern, replacement] of patches) {
                         const next = patched.replace(pattern, replacement);
-                        if (next === patched) throw new Error('当前主程序的后台补收入口已变化');
+                        if (next === patched) throw new Error('与当前官方版本不兼容');
                         patched = next;
                     }
                     source = patched;
@@ -48,14 +48,14 @@
             try {
                 if (mountError) throw mountError;
                 if (!mounted) return;
-                if (!ctx.hooks.has('requestTrackedChatCompletion')) throw new Error('主聊天函数暂时无法接管');
+                if (!ctx.hooks.has('requestTrackedChatCompletion')) throw new Error('与当前官方版本不兼容');
                 const response = await fetch('assets/js/api-utils.js?v=' + Date.now());
-                if (!response.ok) throw new Error('读取官方请求代码失败：HTTP ' + response.status);
+                if (!response.ok) throw new Error('HTTP ' + response.status);
                 let source = await response.text();
                 const timer = /timer = setTimeout\(\(\) => \{ timedOut = true; controller\.abort\(\); \}, (?:options\.timeoutMs \?\? )?120000\);/g;
                 const matches = source.match(timer), errorBranch = 'if (!response.ok) {';
                 if (matches?.length !== 1 || source.split(errorBranch).length !== 2) {
-                    throw new Error('官方超时计时器的写法已变化');
+                    throw new Error('与当前官方版本不兼容');
                 }
                 // 主聊天等待响应头和成功正文时不计时；HTTP 错误正文仍按官方时限读取。
                 source = source.replace(timer, '').replace(errorBranch, errorBranch + '\n            ' + matches[0]);
@@ -65,13 +65,13 @@
                 const request = client((...args) => window.fetch(...args));
                 let background;
                 try { background = await installBackground(ctx, client); }
-                catch (error) { ctx.ui.toast('后台补收未启用：' + error.message); }
+                catch (error) { ctx.ui.toast('后台生成启动失败：' + error.message); }
                 ctx.hooks.wrap('requestTrackedChatCompletion', (next, options, type) => {
                     if (type !== 'chat' && type !== 'tool_continuation') return next(options, type);
                     return next({ ...options, ...background?.options(options), rphChatNoTimeout: background?.request(options) || request }, type);
                 });
             } catch (error) {
-                ctx.ui.toast('后台生成未启用：' + error.message);
+                ctx.ui.toast('后台生成启动失败：' + error.message);
                 throw error;
             }
         }
@@ -117,16 +117,16 @@
                         ...init.headers,
                         'x-rp-sync-password': localStorage.getItem('rp_hub_sync_password_v1') || '',
                         ...(job ? { 'x-rph-chat-token': job.token } : {}) }
-                });
+                }).catch(() => { throw new Error('网络连接失败'); });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) throw Object.assign(new Error(data.error || '后台请求失败（HTTP ' + response.status + '）'), { status: response.status });
+                if (!response.ok || data.ok === false) throw Object.assign(new Error(data.error || '后台生成请求失败（HTTP ' + response.status + '）'), { status: response.status });
                 return data;
             } finally { clearTimeout(timer); }
         }
         async function retry(path, init, job, signal) {
             for (;;) {
                 if (signal?.aborted) throw abortError();
-                if (init.method === 'POST' && Date.now() - job.startedAt > 30 * 60 * 1000) throw Object.assign(new Error('后台任务启动已超过 30 分钟，请重新发送'), { status: 408 });
+                if (init.method === 'POST' && Date.now() - job.startedAt > 30 * 60 * 1000) throw Object.assign(new Error('发送超时，请重新发送'), { status: 408 });
                 try { return await rpc(path, init, job); }
                 catch (error) {
                     if (error.status && error.status < 500) throw error;
@@ -135,9 +135,9 @@
             }
         }
         async function checkService() {
-            if (!localStorage.getItem('rp_hub_sync_password_v1')) throw new Error('请先在云端备份中登录站点同步');
+            if (!localStorage.getItem('rp_hub_sync_password_v1')) throw new Error('请先在云同步中填写同步密码');
             const result = await rpc('');
-            if (result.available !== true) throw new Error('本站还没有装后台生成服务。给 Cloudflare 令牌加上「Workers 脚本：编辑」权限，再到「云同步 → 测试版更新」点一次更新就能装上。');
+            if (result.available !== true) throw new Error('站点未安装后台生成服务，请为令牌添加「帐户 → Workers 脚本 → 编辑」权限后更新测试版');
         }
         async function stop(record) {
             // 先结束本机补收；通知后台失败时只保留重试记录，不再占用这段对话。
@@ -153,7 +153,7 @@
             } catch (error) {
                 record.stopError = error.message;
                 await persist(record);
-                ctx.ui.toast('本机对话已放开；停止未送达后台：' + error.message);
+                ctx.ui.toast('已在本机停止，后台停止失败：' + error.message);
             }
         }
         function markSaved(generation, message) {
@@ -177,7 +177,7 @@
             if (!generation.recovering) {
                 record.job = { id: crypto.randomUUID(), startedAt: Date.now(), token: [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('') };
                 records.set(record.id, record);
-                if (await ctx.app.saveChatHistory() === false) throw new Error('聊天记录未能保存，后台任务尚未启动');
+                if (await ctx.app.saveChatHistory() === false) throw new Error('聊天记录保存失败');
                 await persist(record);
             }
             const job = record.job;
@@ -192,7 +192,7 @@
             const read = async () => {
                 if (nextReadAt > Date.now()) await wait(nextReadAt - Date.now(), signal);
                 const result = await retry('/' + job.id + '?offset=' + offset, {}, job, signal);
-                if (result.offset !== offset || !Number.isSafeInteger(result.nextOffset) || result.nextOffset < offset) throw new Error('后台回复的接收位置无效');
+                if (result.offset !== offset || !Number.isSafeInteger(result.nextOffset) || result.nextOffset < offset) throw new Error('回复数据校验失败');
                 // 持续出字也按间隔补收，避免把免费请求额度花在紧密轮询上；大段积压结果立即取完。
                 nextReadAt = result.state === 'running' && result.nextOffset - offset < 128 * 1024
                     ? Date.now() + (document.hidden ? 5000 : 1000) : 0;
@@ -217,7 +217,7 @@
                     await read();
                     if (latest.state !== 'running' && !latest.status) {
                         generation.terminal = true;
-                        throw new Error(latest.error || '后台没有收到有效的模型响应');
+                        throw new Error(latest.error || 'API 无响应');
                     }
                     if (!latest.status) await wait(1000, signal);
                 }
@@ -230,14 +230,14 @@
                                 const packet = latest || await read(); latest = null;
                                 const raw = atob(packet.data || ''), bytes = new Uint8Array(raw.length);
                                 for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-                                if (packet.nextOffset !== offset + bytes.byteLength) throw new Error('后台回复的数据长度不一致');
+                                if (packet.nextOffset !== offset + bytes.byteLength) throw new Error('回复数据校验失败');
                                 offset = packet.nextOffset;
                                 if (packet.state !== 'running') generation.terminal = true;
                                 if (bytes.length) controller.enqueue(bytes);
                                 // 一次轮询可能只取到结果的一部分，终态也要继续取到空包。
                                 if (packet.state !== 'running' && !bytes.length) {
                                     generation.terminal = true; closed = true; clean();
-                                    if (packet.state === 'failed' || packet.state === 'interrupted') controller.error(new Error(packet.error || '后台生成已中断，已保留收到的内容'));
+                                    if (packet.state === 'failed' || packet.state === 'interrupted') controller.error(new Error(packet.error || '后台生成失败'));
                                     else controller.close();
                                     return;
                                 }
@@ -279,48 +279,40 @@
         // 设置页开关旁的「后台任务」按钮打开这个面板。
         globalThis.RPH_CHAT_BACKGROUND_PANEL = () => ctx.ui.openPanel({
             title: '后台任务', render(body) {
-                const note = document.createElement('p');
-                note.textContent = '没收完的回复会列在这里。回到原角色和分支会自动补收。';
                 const detail = document.createElement('p'); detail.className = 'rph-ui-muted';
-                detail.textContent = backgroundError?.message || '聊天请求和 API 密钥经自己的站点转发；回复在后台保留 24 小时，每条最长 30 分钟。';
-                const status = document.createElement('p');
-                const button = window.RPHubUI.button('检查服务并补收', 'primary');
+                detail.textContent = backgroundError ? '后台生成启动失败：' + backgroundError.message : '回复保留 24 小时，单次生成最长 30 分钟。';
+                const status = document.createElement('p'); status.textContent = records.size ? '' : '暂无后台任务';
+                const button = window.RPHubUI.button('重新接收', 'primary');
                 const taskRows = [];
                 const refreshRows = () => taskRows.forEach(({ record, text, cancel }) => {
                     let message;
                     if (record.stopRequested) {
-                        message = record.stopAcknowledged ? '本机对话已放开，后台任务已停止。'
-                            : record.stopError ? '本机对话已放开。停止未送达后台：' + record.stopError + '。后台任务仍可能继续，最长从发起算 30 分钟。'
-                            : '本机对话已放开，正在通知后台停止。';
-                        cancel.textContent = record.stopError ? '重试通知后台' : '停止后台任务';
+                        message = record.stopAcknowledged ? '已停止' : record.stopError ? '已在本机停止，后台停止失败：' + record.stopError : '正在停止…';
+                        cancel.textContent = record.stopError ? '重试' : '停止';
                         cancel.disabled = !record.stopError;
-                    } else if (!records.has(record.id)) { message = '回复已补收。'; cancel.disabled = true; }
-                    else if (record.scope !== scope()) message = '有一条待补收的回复，切回原角色、原分支后补收。';
-                    else message = active?.record === record ? '正在接收后台回复。'
-                        : record.lastError ? '补收失败：' + record.lastError + '。可以重试补收或停止后台任务。' : '有一条待补收的回复，可以检查服务后补收。';
-                    text.textContent = record.characterName + '：' + message;
+                    } else if (!records.has(record.id)) { message = '已结束'; cancel.disabled = true; }
+                    else if (record.scope !== scope()) message = '切回该角色和分支后接收';
+                    else message = active?.record === record ? '正在接收回复…'
+                        : record.lastError ? '接收失败：' + record.lastError : '等待接收';
+                    text.textContent = '「' + record.characterName + '」' + message;
                 });
                 const check = async () => {
-                    try { await checkService(); status.textContent = '后台服务已就绪'; await recover(); }
+                    try { await checkService(); status.textContent = ''; await recover(); }
                     catch (error) { status.textContent = error.message; const record = pendingHere(); if (record) record.lastError = error.message; }
                     refreshRows();
                 };
                 button.onclick = check;
-                body.append(note, detail, status, button);
+                body.append(detail, status); if (records.size) body.append(button);
                 for (const record of records.values()) {
                     const row = document.createElement('div'), text = document.createElement('p');
                     row.className = 'rph-ui-row'; text.className = 'rph-ui-row-main rph-ui-muted';
-                    const cancel = window.RPHubUI.button('停止后台任务', 'danger');
+                    const cancel = window.RPHubUI.button('停止', 'danger');
                     cancel.onclick = async () => {
                         const generation = active?.record === record ? active : null;
                         if (generation) await ctx.hooks.call('stopGeneration');
                         const stopping = generation?.stopPromise || stop(record);
                         refreshRows();
-                        try {
-                            await stopping;
-                            status.textContent = record.stopAcknowledged ? '本机对话已放开，后台任务已停止。'
-                                : '本机对话已放开。停止未送达后台：' + record.stopError + '。可关闭后台生成，继续普通聊天。';
-                        } catch (error) { status.textContent = error.message; }
+                        try { await stopping; } catch (error) { status.textContent = error.message; }
                         refreshRows();
                     };
                     taskRows.push({ record, text, cancel });
@@ -332,12 +324,12 @@
         if (backgroundError) return null;
         for (const name of ['sendMessage', 'regenerateMessage', 'deleteMessage', 'clearChat', 'editMessage', 'saveEditMessage']) {
             if (ctx.hooks.has(name)) ctx.hooks.wrap(name, async (next, ...args) => {
-                if (preparing || pendingHere()) { ctx.ui.toast('请先补收或停止原来那条后台回复'); return; }
+                if (preparing || pendingHere()) { if (!preparing) ctx.ui.toast('上一条回复尚未接收，请在设置页「后台任务」中处理'); return; }
                 if (enabled() && ['sendMessage', 'regenerateMessage'].includes(name)) {
                     const originalScope = scope(), slot = { cancelled: false };
                     preparing = slot;
                     try {
-                        if (!navigator.locks) throw new Error('当前浏览器缺少后台任务锁，请更新浏览器');
+                        if (!navigator.locks) throw new Error('当前浏览器不支持后台生成，请更新浏览器');
                         await checkService();
                         if (slot.cancelled || scope() !== originalScope) return;
                     } catch (error) { ctx.ui.toast(error.message); return; }
@@ -353,12 +345,12 @@
             let entered = false;
             try {
                 if (!restored && pendingHere() && pendingHere() !== active?.record) {
-                    ctx.ui.toast('原来那条回复还没有补收，请到设置页的「后台任务」里处理'); return;
+                    ctx.ui.toast('上一条回复尚未接收，请在设置页「后台任务」中处理'); return;
                 }
                 if (preparing) return;
                 const originalScope = scope(), originalTail = history().at(-1), slot = { cancelled: false };
                 preparing = slot;
-                if (!navigator.locks) { preparing = null; ctx.ui.toast('当前浏览器缺少后台任务锁，请更新浏览器'); return; }
+                if (!navigator.locks) { preparing = null; ctx.ui.toast('当前浏览器不支持后台生成，请更新浏览器'); return; }
                 const run = async () => {
                     try {
                         if (!restored) { await checkService(); await ctx.hooks.call('ensureConversationMessageIds'); }
@@ -381,7 +373,7 @@
                                 try {
                                     if (!record.stopRequested || record.stopAcknowledged) await remove(record);
                                     else await persist(record);
-                                } catch (error) { ctx.ui.toast('回复已保存，后台任务记录清理失败：' + error.message); }
+                                } catch (error) { ctx.ui.toast('回复已保存，后台任务清除失败：' + error.message); }
                             }
                         };
                         if (restored) {
@@ -394,7 +386,7 @@
                                 messages.splice(index, 1, clone(record.baseAssistant));
                             } else if (index >= 0) messages.splice(index, 1);
                             for (let i = messages.length - 1; i >= 0; i--) if (messages[i].rphBackgroundError === record.id) messages.splice(i, 1);
-                            ctx.ui.toast('正在补收后台回复');
+                            ctx.ui.toast('正在接收回复…');
                         }
                         if (slot.cancelled || scope() !== originalScope) return;
                         preparing = null;
@@ -406,21 +398,21 @@
                             if (record.saved && (!record.stopRequested || record.stopAcknowledged)) await remove(record);
                             else if (records.has(record.id)) await persist(record);
                         }
-                    } catch (error) { ctx.ui.toast('后台任务未启动：' + error.message); }
+                    } catch (error) { ctx.ui.toast(error.message); }
                     finally { if (preparing === slot) preparing = null; }
                 };
                 // 工具接力在同一生成链内继续使用已经持有的锁。
                 if (active?.record.scope === originalScope) return await run();
                 return await navigator.locks.request('rph-background-chat:' + originalScope, { ifAvailable: true }, lock => {
                     if (lock) return run();
-                    preparing = null; ctx.ui.toast('另一个页面正在接收这个对话的后台回复');
+                    preparing = null; ctx.ui.toast('其他页面正在接收此对话的回复');
                 });
             } finally {
                 // 官方重抽先占用生成状态，预检提前返回时也要释放它。
                 if (!entered && options.reuseGeneratingState) for (const key of ['isGenerating', 'isThinking', 'isReceiving']) ctx.app.set(key, false);
             }
         });
-        const resume = () => { void recover().catch(error => ctx.ui.toast('后台补收暂未完成：' + error.message)); };
+        const resume = () => { void recover().catch(error => ctx.ui.toast('接收失败：' + error.message)); };
         ctx.app.watch(scope, resume);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
         window.addEventListener('online', () => {

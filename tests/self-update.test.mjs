@@ -151,7 +151,7 @@ result = await call('self-update-rollback', { ...baseEnv, CF_API_TOKEN: 'cf-toke
 assert.deepEqual(result.body, { ok: true, deployment: { id: 'dep-previous', url: 'https://dep-previous.rph-8me.pages.dev' } });
 console.log('PASS rollback switches to the deployment before the current one');
 
-// 发布包带后台聊天服务时：令牌有权限就建 Worker 并绑到站点，没有权限就带回原因，都不挡更新。
+// 发布包带后台生成服务时：令牌有权限就建 Worker 并绑到站点，没有权限就带回原因，都不挡更新。
 const chatJobs = { name: 'rp-hub-chat-jobs', binding: 'RP_CHAT_JOBS', className: 'ChatJob', compatibilityDate: '2026-07-15',
     compatibilityFlags: ['durable_object_io_tasks_prevent_eviction'], tag: 'v1', script: 'export class ChatJob {}' };
 bundleText = JSON.stringify({ ...JSON.parse(bundleText), chatJobs });
@@ -181,7 +181,7 @@ console.log('PASS apply installs the chat worker once, binds it before deploying
 
 workersAllowed = false;
 applied = await applyWithChatJobs();
-assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「Workers 脚本：编辑」权限' });
+assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' });
 assert.equal(applied.upload, undefined);
 assert.equal(applied.bind, -1);
 assert.ok(applied.deploy >= 0);

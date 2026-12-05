@@ -3185,7 +3185,7 @@ async function deployReleaseBundle(target, bundle) {
     return { id: deployment.id, url: deployment.url, uploaded: uploads.length };
 }
 
-// 可选的后台聊天服务：令牌带「Workers 脚本：编辑」权限时，建好（或更新）独立 Worker 并绑到本站；要在创建部署之前做，绑定才会生效。
+// 后台生成服务：令牌带「Workers 脚本：编辑」权限时，建好（或更新）独立 Worker 并绑到本站；要在创建部署之前做，绑定才会生效。
 async function ensureChatJobs(target, spec) {
     const findNamespace = async () => (await cfApi(`/accounts/${target.account}/workers/durable_objects/namespaces?per_page=1000`, target.token))
         .find((item) => item.script === spec.name && item.class === spec.className);
@@ -3238,9 +3238,9 @@ async function handleSelfUpdateApply(request, env, body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (await sha256Bytes(bytes) !== version.bundle.sha256) return error('更新包校验失败，已取消更新。', 502);
     const bundle = validateReleaseBundle(JSON.parse(new TextDecoder().decode(bytes)), version.tag);
-    // 后台服务装不上（多半是旧令牌没有权限）只带回原因，不挡站点更新。
+    // 后台生成服务安装失败（多半是旧令牌没有权限）只带回原因，不挡站点更新。
     const chatJobs = !bundle.chatJobs ? undefined : await ensureChatJobs(target, bundle.chatJobs).then(() => ({ ready: true }),
-        (error) => ({ ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「Workers 脚本：编辑」权限' : error.message }));
+        (error) => ({ ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' : error.message.replace(/（\/[^）]*）/, '').replace(/\.$/, '') }));
     const deployment = await deployReleaseBundle(target, bundle);
     return json({ ok: true, version: version.tag, deployment, chatJobs });
 }
@@ -5114,12 +5114,12 @@ async function handleUserscriptProxy(request, env, url) {
             'x-rph-proxy-response': encodeURIComponent(JSON.stringify(details)) } });
     }
 }
-// 后台聊天任务：站点只转交请求，模型凭据和正文不写入持久存储。
+// 后台生成任务：站点只转交请求，模型凭据和正文不写入持久存储。
 async function handleChatJobs(request, env, url) {
     const path = url.pathname.slice('/api/rp-chat-jobs'.length);
     if (!path || path === '/') {
         if (request.method !== 'GET') return error('只接受 GET 请求', 405);
-        if (request.headers.has('x-rp-sync-password') && (!getSyncPassword(env) || !await isRequestAuthorized(request, env))) return error('请在云端备份中重新登录站点同步', 401);
+        if (request.headers.has('x-rp-sync-password') && (!getSyncPassword(env) || !await isRequestAuthorized(request, env))) return error('同步密码错误', 401);
         return json({ ok: true, available: Boolean(env?.RP_CHAT_JOBS) });
     }
     if (!getSyncPassword(env)) return error('请先为站点配置同步密码', 403);
@@ -5129,8 +5129,8 @@ async function handleChatJobs(request, env, url) {
     const match = path.match(/^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/stop)?$/i);
     if (!match) return error('任务地址无效', 404);
     const token = request.headers.get('x-rph-chat-token') || '';
-    if (!/^[0-9a-f]{64}$/i.test(token)) return error('任务凭据无效', 401);
-    if (!env?.RP_CHAT_JOBS) return error('后台聊天尚未配置', 503);
+    if (!/^[0-9a-f]{64}$/i.test(token)) return error('后台任务已失效，请重新发送', 401);
+    if (!env?.RP_CHAT_JOBS) return error('站点未安装后台生成服务', 503);
     const method = request.method;
     if (match[2] ? method !== 'POST' : !['GET', 'POST'].includes(method)) return error('请求方法无效', 405);
     let body, metadata;
@@ -5138,12 +5138,13 @@ async function handleChatJobs(request, env, url) {
         let options, headers;
         try {
             const raw = request.headers.get('x-rph-chat-request') || '';
-            if (raw.length > 16384) return error('任务请求头过大', 413);
+            if (raw.length > 16384) return error('请求内容过长', 413);
             options = JSON.parse(decodeURIComponent(raw));
             headers = new Headers(options.headers);
         } catch (_) { return error('任务请求格式无效', 400); }
-        if (Number(request.headers.get('content-length')) > 8 * 1024 * 1024) return error('请求正文超过大小上限', 413);
-        const target = handleH3.validateExternalUrl(options.url);
+        if (Number(request.headers.get('content-length')) > 8 * 1024 * 1024) return error('请求内容超过 8 MB', 413);
+        let target;
+        try { target = handleH3.validateExternalUrl(options.url); } catch (_) { return error('API 地址必须是公网 HTTPS 地址', 400); }
         if (target.origin === url.origin) return error('不能请求本站', 400);
         const allowed = new Set(['authorization', 'content-type', 'accept', 'x-api-key', 'x-goog-api-key', 'api-key', 'anthropic-version', 'anthropic-beta', 'openai-organization', 'openai-project']);
         for (const name of [...headers.keys()]) if (!allowed.has(name)) headers.delete(name);

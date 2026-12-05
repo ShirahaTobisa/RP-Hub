@@ -99,7 +99,7 @@ async function deployReleaseBundle(target, bundle) {
     return { id: deployment.id, url: deployment.url, uploaded: uploads.length };
 }
 
-// 可选的后台聊天服务：令牌带「Workers 脚本：编辑」权限时，建好（或更新）独立 Worker 并绑到本站；要在创建部署之前做，绑定才会生效。
+// 后台生成服务：令牌带「Workers 脚本：编辑」权限时，建好（或更新）独立 Worker 并绑到本站；要在创建部署之前做，绑定才会生效。
 async function ensureChatJobs(target, spec) {
     const findNamespace = async () => (await cfApi(`/accounts/${target.account}/workers/durable_objects/namespaces?per_page=1000`, target.token))
         .find((item) => item.script === spec.name && item.class === spec.className);
@@ -152,9 +152,9 @@ async function handleSelfUpdateApply(request, env, body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (await sha256Bytes(bytes) !== version.bundle.sha256) return error('更新包校验失败，已取消更新。', 502);
     const bundle = validateReleaseBundle(JSON.parse(new TextDecoder().decode(bytes)), version.tag);
-    // 后台服务装不上（多半是旧令牌没有权限）只带回原因，不挡站点更新。
+    // 后台生成服务安装失败（多半是旧令牌没有权限）只带回原因，不挡站点更新。
     const chatJobs = !bundle.chatJobs ? undefined : await ensureChatJobs(target, bundle.chatJobs).then(() => ({ ready: true }),
-        (error) => ({ ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「Workers 脚本：编辑」权限' : error.message }));
+        (error) => ({ ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' : error.message.replace(/（\/[^）]*）/, '').replace(/\.$/, '') }));
     const deployment = await deployReleaseBundle(target, bundle);
     return json({ ok: true, version: version.tag, deployment, chatJobs });
 }

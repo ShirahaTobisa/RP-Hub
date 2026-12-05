@@ -130,7 +130,7 @@ try {
     }), { card: '高级设置', nativeRows: true, checked: false, buttons: 0 });
     serviceAvailable = false;
     await clickToggle();
-    await page.getByText(/本站还没有装后台生成服务/).first().waitFor();
+    await page.getByText(/站点未安装后台生成服务/).first().waitFor();
     assert.equal(await toggleRow.locator('input').isChecked(), false);
     assert.equal(await page.evaluate(() => localStorage.getItem('rp_hub_sync_chat_background_v1')), null);
     console.log('PASS settings switch sits among the native advanced toggles and springs back without the service');
@@ -257,20 +257,20 @@ try {
     await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
     await openPanel();
     const panel = page.locator('[data-rph-workshop-panel-body]');
-    await panel.getByText(/补收失败：同步密码错误/).waitFor();
-    assert.ok(!await panel.textContent().then(text => text.includes('切回原角色、原分支后补收')));
+    await panel.getByText(/接收失败：同步密码错误/).waitFor();
+    assert.ok(!await panel.textContent().then(text => text.includes('切回该角色和分支后接收')));
     assert.equal(await panel.locator('.settings-toggle-input').count(), 0, 'the switch lives on the settings page');
-    assert.equal(await panel.locator('button.modal-primary-button.rph-ui-button', { hasText: '检查服务并补收' }).count(), 1);
+    assert.equal(await panel.locator('button.modal-primary-button.rph-ui-button', { hasText: '重新接收' }).count(), 1);
     assert.equal(await toggleRow.locator('input').isChecked(), true, 'opening the panel must not flip the switch');
     await page.locator('[data-rph-workshop-panel-close]').click();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitReady();
     await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
     await openPanel();
-    await panel.getByText(/补收失败：同步密码错误/).waitFor();
-    await panel.getByRole('button', { name: '停止后台任务', exact: true }).click();
+    await panel.getByText(/接收失败：同步密码错误/).waitFor();
+    await panel.getByRole('button', { name: '停止', exact: true }).click();
     await until(() => deniedStops > 0, 'stop denied by expired login');
-    await panel.getByText(/本机对话已放开。停止未送达后台：同步密码错误。可关闭后台生成/).waitFor();
+    await panel.getByText(/停止失败：同步密码错误/).waitFor();
     assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
     await page.locator('[data-rph-workshop-panel-close]').click();
     // 设置页关掉开关：不用刷新，下一条就按普通聊天发；刷新后不再加载后台生成，装着的聊天防超时照常启用。
