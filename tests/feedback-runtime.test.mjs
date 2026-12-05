@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { Miniflare, Response } from 'miniflare';
+import { Miniflare, Response, convertV4MiniflareOptions } from 'miniflare';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sent = [];
 let redirect = false;
 // Node 的 fetch 支持 redirect:error；实际 Pages 的兼容日期不支持，必须在 workerd 中检查。
-const runtime = new Miniflare({
-    modules: true, modulesRoot: root, scriptPath: fileURLToPath(new URL('../_worker.js', import.meta.url)),
+const runtime = new Miniflare(convertV4MiniflareOptions({
+    modulesRoot: root,
+    modules: ['_worker.js', 'DB/app-patches.mjs'].map(file => ({ type: 'ESModule', path: root + file })),
     compatibilityDate: '2026-05-29',
     r2Buckets: ['RP_SYNC_R2'],
     bindings: { CF_ACCOUNT_ID: 'fixture-account', RP_SYNC_PASSWORD: 'fixture-password', APP_UPDATE_MIRROR_BASE: 'https://mirror.test' },
@@ -18,7 +19,7 @@ const runtime = new Miniflare({
         if (redirect) return new Response(null, { status: 307, headers: { location: 'https://redirect-target.test/' } });
         return Response.json(url.origin === 'https://mirror.test' ? { ok: true, id: 'fixture-report' } : []);
     }
-});
+}));
 const call = (body, pathname = '/api/rp-feedback', password = 'fixture-password') => runtime.dispatchFetch('https://site.test' + pathname, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-rp-sync-password': password }, body: JSON.stringify(body)
 });

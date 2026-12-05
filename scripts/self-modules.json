@@ -44,6 +44,7 @@
     "src/server/videos/upstream.js",
     "src/server/videos/tail.js",
     "src/server/userscript-proxy.js",
+    "src/server/chat-jobs.js",
     "src/server/routes.js"
   ],
   "DB/char-store.js": [

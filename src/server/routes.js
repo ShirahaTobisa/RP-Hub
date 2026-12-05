@@ -92,6 +92,7 @@ export default {
             }
             if (url.pathname === API_PATH) return await handleApi(request, env, url, ctx);
             if (url.pathname === '/api/rp-userscript-proxy') return await handleUserscriptProxy(request, env, url);
+            if (url.pathname === '/api/rp-chat-jobs' || url.pathname.startsWith('/api/rp-chat-jobs/')) return await handleChatJobs(request, env, url);
             if (url.pathname === '/__h3' || url.pathname.startsWith('/__h3/')) return await handleH3(request, env, ctx, url);
         } catch (err) {
             return error(err instanceof Error ? err.message : 'Unexpected server error.', getErrorStatus(err));

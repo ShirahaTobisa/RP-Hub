@@ -55,6 +55,10 @@ npm run test:browser
 
 ## 维护约定
 
+后台聊天的 Pages 入口在 `src/server/chat-jobs.js`，独立 Worker 源码在 `workers/chat-jobs/worker.js`。Pages 只做登录、目标地址和请求头校验，原样流转请求正文，避免在免费计划 10 ms CPU 内反复解析长上下文；Durable Object 有界读取正文、保持模型连接、批量保存结果。Worker 默认 HTTP 入口返回 404，只通过绑定访问任务。
+
+`npm run test:chat-background` 使用本地 workerd 和真实 Chrome：分别检查后台断开 30 秒以上后的继续生成、停止与实例重启，以及网页冻结、断网、重载后的补收。模型由本机模拟，不使用真实密钥、不调用付费接口。它验证本地运行时和浏览器行为；手机系统切应用、Cloudflare 云上运行仍需要部署后验收。普通聊天防超时另跑 `node tests/chat-no-timeout.runner.mjs`。
+
 - 主站运行代码主要在 `DB/`、`_worker.js`。共享的上游补丁（`assets/js/app.js`，2.0.4 起还有 `assets/js/cloud-backup.js`）统一写在 `DB/app-patches.mjs`；分发端在 [独立仓库](https://github.com/ShirahaTobisa/RP-Hub-Update-Mirror) 维护同版本的副本。
 - `dist/` 为生成目录，修改源码后重新打包。
 - 发版打包（GitHub 推日期标签时）带 `--upstream latest`：RPH 本体换成分发端最新收录的上游版本（文件原样，只给 `assets/js/app.js` 和 `assets/js/cloud-backup.js` 打补丁），外壳记的内置版本跟着换。仓库根目录的 RPH 文件只是本地测试用的底稿。上游新增了不认识的目录时打包会停下，确认是否部署后改 `scripts/package.mjs` 的 `UPSTREAM_ENTRIES`。
