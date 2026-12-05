@@ -7,7 +7,7 @@ const context = await browser.newContext();
 const page = await context.newPage();
 const jobs = new Map();
 const errors = [];
-let starts = 0, postRequests = 0, stops = 0, healthChecks = 0, healthStatus = 200, missingGets = 0;
+let starts = 0, postRequests = 0, stops = 0, healthChecks = 0, healthStatus = 200, missingGets = 0, deniedStops = 0;
 let heartbeatReads = false, heartbeatGets = 0;
 page.on('pageerror', error => errors.push(error.message));
 
@@ -42,6 +42,10 @@ try {
         const request = route.request();
         const url = new URL(request.url());
         const match = url.pathname.match(/^\/api\/rp-chat-jobs\/([^/]+)(\/stop)?$/);
+        if (request.headers()['x-rp-sync-password'] !== 'background-test-password') {
+            if (match?.[2]) deniedStops++;
+            return route.fulfill({ status: 401, json: { ok: false, error: '同步密码错误' } });
+        }
         if (!match) {
             healthChecks++;
             return route.fulfill({ status: healthStatus, json: healthStatus === 200 ? { ok: true, available: true } : { ok: false, error: 'Unauthorized' } });
@@ -192,6 +196,55 @@ try {
     assert.equal(postRequests, 4);
     assert.deepEqual(errors, []);
     console.log('PASS failed health checks preserve input and conversation for send and retry');
+
+    healthStatus = 200;
+    const fifth = await send('第五轮', 5);
+    append(fifth, { content: '登录失效前的半截回复' });
+    await page.waitForFunction(() => vm().chatHistory.at(-1)?.content === '登录失效前的半截回复');
+    assert.equal(await page.evaluate(() => RPH_R2_SAVE_CHAT_HISTORY()), true);
+    await page.evaluate(() => localStorage.setItem('rp_hub_sync_password_v1', 'expired-password'));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitReady();
+    const openPanel = async () => {
+        await page.evaluate(() => [...document.querySelectorAll('.app-nav-trigger')].find(trigger => trigger.offsetParent)?.click());
+        await page.locator('[data-rph-workshop-manager-entry]').waitFor({ state: 'attached' });
+        await page.evaluate(() => document.querySelector('[data-rph-workshop-manager-entry]').click());
+        await page.locator('[data-rph-workshop-launcher] button', { hasText: '聊天防超时' }).click();
+    };
+    await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
+    await openPanel();
+    const panel = page.locator('[data-rph-workshop-panel-body]');
+    await panel.getByText(/补收失败：同步密码错误/).waitFor();
+    assert.ok(!await panel.textContent().then(text => text.includes('切回原角色、原分支后补收')));
+    assert.equal(await panel.locator('.settings-toggle-input + .settings-toggle').count(), 1);
+    assert.equal(await panel.locator('button.modal-primary-button.rph-ui-button', { hasText: '检查服务并补收' }).count(), 1);
+    await panel.locator('label', { hasText: '切到其他应用后继续生成' }).click();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitReady();
+    await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
+    await openPanel();
+    await panel.getByText(/补收失败：同步密码错误/).waitFor();
+    await panel.getByRole('button', { name: '停止后台任务', exact: true }).click();
+    await until(() => deniedStops > 0, 'stop denied by expired login');
+    await panel.getByText(/本机对话已放开。停止未送达后台：同步密码错误。可关闭后台生成/).waitFor();
+    assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
+    await page.locator('[data-rph-workshop-panel-close]').click();
+    let directRequests = 0;
+    await context.route('**/v1/chat/completions', route => {
+        directRequests++;
+        return route.fulfill({ json: { choices: [{ message: { role: 'assistant', content: '普通聊天正常回复' }, finish_reason: 'stop' }] } });
+    });
+    for (const reload of [false, true]) {
+        if (reload) { await page.reload({ waitUntil: 'domcontentloaded' }); await waitReady(); }
+        await page.evaluate(() => { vm().userInput = '继续普通聊天'; return vm().sendMessage(); });
+        await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === '普通聊天正常回复');
+    }
+    assert.equal(directRequests, 2, 'stopping locally must unlock sending immediately and after reload');
+    assert.equal(postRequests, 5, 'ordinary chat must not start another background task');
+    assert.equal(fifth.state, 'running', 'failed stop must not be reported as server cancellation');
+    assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
+    assert.deepEqual(errors, []);
+    console.log('PASS rejected stop unlocks local chat, retains partial text and uses RPH panel controls');
 } finally {
     await context.close();
     await browser.close();

@@ -100,7 +100,7 @@
         const persist = record => stored('put', clone(record));
         const remove = async record => { await stored('delete', record.id); records.delete(record.id); };
         const abortError = () => new DOMException('Aborted', 'AbortError');
-        const pendingHere = () => [...records.values()].find(record => record.scope === scope() && !record.saved);
+        const pendingHere = () => [...records.values()].find(record => record.scope === scope() && !record.saved && !record.stopRequested);
         const wait = (ms, signal) => new Promise((resolve, reject) => {
             const finish = () => { signal?.removeEventListener('abort', abort); resolve(); };
             const timer = setTimeout(finish, ms);
@@ -139,7 +139,9 @@
             if (result.available !== true) throw new Error('本站还没有部署后台生成服务');
         }
         async function stop(record) {
+            // 先结束本机补收；通知后台失败时只保留重试记录，不再占用这段对话。
             record.stopRequested = true;
+            record.stopError = '';
             await persist(record);
             if (!record.job) return;
             try {
@@ -147,7 +149,11 @@
                 catch (error) { if (error.status !== 404) throw error; }
                 record.stopAcknowledged = true;
                 if (record.saved || active?.record !== record) await remove(record); else await persist(record);
-            } catch (error) { ctx.ui.toast('停止尚未送达后台，联网后会重试：' + error.message); }
+            } catch (error) {
+                record.stopError = error.message;
+                await persist(record);
+                ctx.ui.toast('本机对话已放开；停止未送达后台：' + error.message);
+            }
         }
         function markSaved(generation, message) {
             const record = generation.record;
@@ -174,7 +180,11 @@
                 await persist(record);
             }
             const job = record.job;
-            const onAbort = () => { generation.terminal = true; void stop(record).catch(error => ctx.ui.toast(error.message)); };
+            const onAbort = () => {
+                generation.terminal = true;
+                generation.stopPromise = stop(record);
+                void generation.stopPromise.catch(error => ctx.ui.toast(error.message));
+            };
             signal?.addEventListener('abort', onAbort, { once: true });
             let offset = 0, closed = false, latest, nextReadAt = 0;
             const clean = () => { signal?.removeEventListener('abort', onAbort); };
@@ -270,15 +280,35 @@
                 const note = document.createElement('p');
                 note.textContent = '主聊天等待首字、输出中途停顿时，不因前端计时器而结束。';
                 const label = document.createElement('label'), toggle = document.createElement('input');
+                label.className = 'rph-ui-check rph-ui-field';
+                label.style.whiteSpace = 'normal';
                 toggle.type = 'checkbox'; toggle.checked = enabled(); toggle.disabled = !!backgroundError;
-                label.append(toggle, ' 切到其他应用后继续生成');
+                toggle.className = 'settings-toggle-input sr-only';
+                const track = document.createElement('span'); track.className = 'settings-toggle'; track.style.flexShrink = '0';
+                label.append(toggle, track, ' 切到其他应用后继续生成');
                 const detail = document.createElement('p'); detail.className = 'rph-ui-muted';
                 detail.textContent = backgroundError?.message || '需要站点已部署后台服务。开启后聊天请求和 API 密钥经自己的站点转发；回复在后台保留 24 小时，每条任务最长 30 分钟。回到原角色和分支会自动补收。';
                 const status = document.createElement('p');
-                const button = document.createElement('button'); button.type = 'button'; button.textContent = '检查服务并补收';
+                const button = window.RPHubUI.button('检查服务并补收', 'primary');
+                const taskRows = [];
+                const refreshRows = () => taskRows.forEach(({ record, text, cancel }) => {
+                    let message;
+                    if (record.stopRequested) {
+                        message = record.stopAcknowledged ? '本机对话已放开，后台任务已停止。'
+                            : record.stopError ? '本机对话已放开。停止未送达后台：' + record.stopError + '。后台任务仍可能继续，最长从发起算 30 分钟。'
+                            : '本机对话已放开，正在通知后台停止。';
+                        cancel.textContent = record.stopError ? '重试通知后台' : '停止后台任务';
+                        cancel.disabled = !record.stopError;
+                    } else if (!records.has(record.id)) { message = '回复已补收。'; cancel.disabled = true; }
+                    else if (record.scope !== scope()) message = '有一条待补收的回复，切回原角色、原分支后补收。';
+                    else message = active?.record === record ? '正在接收后台回复。'
+                        : record.lastError ? '补收失败：' + record.lastError + '。可以重试补收或停止后台任务。' : '有一条待补收的回复，可以检查服务后补收。';
+                    text.textContent = record.characterName + '：' + message;
+                });
                 const check = async () => {
                     try { await checkService(); status.textContent = '后台服务已就绪'; await recover(); }
-                    catch (error) { status.textContent = error.message; }
+                    catch (error) { status.textContent = error.message; const record = pendingHere(); if (record) record.lastError = error.message; }
+                    refreshRows();
                 };
                 toggle.onchange = async () => {
                     if (toggle.checked) {
@@ -289,12 +319,25 @@
                 button.onclick = check;
                 body.append(note, label, detail, status, button);
                 for (const record of records.values()) {
-                    const row = document.createElement('p'), cancel = document.createElement('button');
-                    row.append(record.characterName + '：有一条待补收的回复。切回原角色、原分支后补收。 ');
-                    cancel.type = 'button'; cancel.textContent = '停止后台任务';
-                    cancel.onclick = async () => { if (active?.record === record) ctx.hooks.call('stopGeneration'); else await stop(record); status.textContent = record.stopAcknowledged ? '后台任务已停止' : '正在发送停止请求'; };
-                    row.append(cancel); body.append(row);
+                    const row = document.createElement('div'), text = document.createElement('p');
+                    row.className = 'rph-ui-row'; text.className = 'rph-ui-row-main rph-ui-muted';
+                    const cancel = window.RPHubUI.button('停止后台任务', 'danger');
+                    cancel.onclick = async () => {
+                        const generation = active?.record === record ? active : null;
+                        if (generation) await ctx.hooks.call('stopGeneration');
+                        const stopping = generation?.stopPromise || stop(record);
+                        refreshRows();
+                        try {
+                            await stopping;
+                            status.textContent = record.stopAcknowledged ? '本机对话已放开，后台任务已停止。'
+                                : '本机对话已放开。停止未送达后台：' + record.stopError + '。可关闭后台生成，继续普通聊天。';
+                        } catch (error) { status.textContent = error.message; }
+                        refreshRows();
+                    };
+                    taskRows.push({ record, text, cancel });
+                    row.append(text, cancel); body.append(row);
                 }
+                refreshRows();
             }
         }) });
         if (backgroundError) return null;
@@ -422,7 +465,11 @@
                             // 原生记账先添加条目，再异步存盘；沿用同一条记录，重载回放能认出它。
                             if (ledger?.[0]) ledger[0].id = key;
                         } });
-                    } catch (error) { generation.failed = true; throw error; }
+                    } catch (error) {
+                        generation.failed = true;
+                        if (error.name !== 'AbortError') generation.record.lastError = error.message;
+                        throw error;
+                    }
                     generation.terminal = true;
                     // 官方读到 [DONE] 即结束，不必等供应商关闭连接。
                     if (generation.lastState === 'running') void stop(generation.record).catch(error => ctx.ui.toast(error.message));
