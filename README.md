@@ -70,6 +70,7 @@ npm run build
 
 | 插件文件 | 功能 |
 | --- | --- |
+| [chat-no-timeout.js](DB/modules/chat-no-timeout.js) | 聊天防超时：取消主聊天前端等待响应的超时，保留手动停止；首次导入需刷新两次，停用后刷新恢复。服务端主动断开仍会结束请求。功能参考柳贯一增强（作者苏萝萝） |
 | [input-protection.js](DB/modules/input-protection.js) | 发送内容保护：手动开启后，在本轮用户原话中插入不可见分隔符，保留聊天记录和世界书原文 |
 | [image-presence.js](DB/modules/image-presence.js) | 生图主角出镜：在生图设置中选择自然出镜、遮脸背影或第一视角 |
 | [local-jquery.js](DB/modules/local-jquery.js) | 本地 jQuery：状态栏和角色卡界面共用插件内置的 jQuery 3.7.1，免去这项外网加载 |

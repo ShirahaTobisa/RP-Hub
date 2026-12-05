@@ -72,6 +72,9 @@
   "DB/modules/character-voice.js": [
     "src/DB/modules/character-voice.js"
   ],
+  "DB/modules/chat-no-timeout.js": [
+    "src/DB/modules/chat-no-timeout.js"
+  ],
   "DB/modules/chat-state.js": [
     "src/DB/modules/chat-state.js"
   ],
