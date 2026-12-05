@@ -176,7 +176,7 @@
     });
     state.installations = readInstallations();
     state.safeMode = new URLSearchParams(location.search).get('rph_safe_mode') === '1';
-    // 设置页「切到其他应用后继续生成」开着时，外壳自带的后台生成当内置模块加载：不进插件列表，挂载前就位。
+    // 设置页「后台生成」开着时，外壳自带的后台生成当内置模块加载：不进插件列表，挂载前就位。
     // 它已包含聊天防超时，这时跳过同名插件，免得两份都去改主聊天入口。
     const builtin = localStorage.getItem('rp_hub_sync_chat_background_v1') === '1' && typeof globalThis.RPH_CHAT_BACKGROUND_URL === 'string'
         ? [{ id: 'chat-background', url: globalThis.RPH_CHAT_BACKGROUND_URL, builtin: true, beforeMount: true, hooks: true }] : [];

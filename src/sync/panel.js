@@ -634,7 +634,7 @@
         grid.insertAdjacentHTML('afterend', '<p class="mt-3 text-xs text-gray-500">从官方 RP-Hub 迁移：在官方设置页点击「上传备份」获取密钥，再在这里点击「下载备份」输入，角色卡和聊天记录会合并到本机。</p>');
     }
 
-    // 「切到其他应用后继续生成」：只记在本机。开着时模块管理把外壳自带的 DB/chat-background.js 当内置模块加载，所以打开要刷新一次。
+    // 「后台生成」：只记在本机。开着时模块管理把外壳自带的 DB/chat-background.js 当内置模块加载，所以打开要刷新一次。
     const CHAT_BACKGROUND_KEY = 'rp_hub_sync_chat_background_v1';
 
     async function toggleChatBackground(input) {
@@ -673,7 +673,7 @@
             row.dataset.rphChatBackground = '';
             // 指明这一行对应的是开关：不写的话，点文字会点到行里排在前面的「后台任务」按钮。
             row.htmlFor = 'rph-chat-background-toggle';
-            row.innerHTML = '<span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">切到其他应用后继续生成</span><div class="relative inline-flex flex-none items-center"><input id="rph-chat-background-toggle" type="checkbox" class="settings-toggle-input sr-only"><div class="settings-toggle"></div></div>';
+            row.innerHTML = '<span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">后台生成</span><div class="relative inline-flex flex-none items-center"><input id="rph-chat-background-toggle" type="checkbox" class="settings-toggle-input sr-only"><div class="settings-toggle"></div></div>';
             const input = row.querySelector('input');
             input.checked = localStorage.getItem(CHAT_BACKGROUND_KEY) === '1';
             input.addEventListener('change', () => toggleChatBackground(input));

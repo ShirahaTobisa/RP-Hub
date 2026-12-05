@@ -36,7 +36,7 @@ async function waitReady() {
 }
 const setView = view => page.evaluate(value => { vm().currentView = value; }, view);
 const toggleRow = page.locator('[data-rph-chat-background]');
-const clickToggle = () => toggleRow.getByText('切到其他应用后继续生成').click();
+const clickToggle = () => toggleRow.getByText('后台生成').click();
 async function send(text, expected) {
     await page.evaluate(value => { vm().userInput = value; vm().sendMessage(); }, text);
     return until(() => jobs.size === expected && [...jobs.values()].at(-1), `job ${expected}`);

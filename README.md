@@ -55,7 +55,7 @@ npm run build
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
-| `CF_API_TOKEN` | 密钥 | Cloudflare API 令牌，权限“帐户 → Cloudflare Pages → 编辑”和“帐户 → Workers 脚本 → 编辑”（一键更新用它装[后台聊天](docs/INSTALL.md#后台聊天)的服务），帐户资源只选站点所在帐户 |
+| `CF_API_TOKEN` | 密钥 | Cloudflare API 令牌，权限“帐户 → Cloudflare Pages → 编辑”和“帐户 → Workers 脚本 → 编辑”（一键更新用它装[后台生成](docs/INSTALL.md#后台生成)的服务），帐户资源只选站点所在帐户 |
 | `CF_ACCOUNT_ID` | 变量 | 站点所在帐户的 ID；或者给令牌加“帐户设置 → 读取”权限，由 Worker 自己查 |
 
 ## 部署与数据

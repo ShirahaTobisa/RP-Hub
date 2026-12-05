@@ -33,4 +33,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           git fetch --force origin "refs/tags/${env:TAG}:refs/tags/${env:TAG}"
+          # 同一个版本号重新发布（标签被移到新提交）：先删掉旧的发布，标签保留，再照常创建。
+          gh release view $env:TAG 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete $env:TAG --yes }
           gh release create $env:TAG "release/RP-Hub-$env:TAG.zip" "release/rph-bundle-$env:TAG.json" --title "测试版 $env:TAG" --notes-from-tag --verify-tag
