@@ -181,7 +181,7 @@ console.log('PASS apply installs the chat worker once, binds it before deploying
 
 workersAllowed = false;
 applied = await applyWithChatJobs();
-assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' });
+assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少权限，请新建令牌后到分发站「一键部署」重新部署' });
 assert.equal(applied.upload, undefined);
 assert.equal(applied.bind, -1);
 assert.ok(applied.deploy >= 0);

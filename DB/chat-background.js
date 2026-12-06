@@ -137,7 +137,7 @@
         async function checkService() {
             if (!localStorage.getItem('rp_hub_sync_password_v1')) throw new Error('请先在云同步中填写同步密码');
             const result = await rpc('');
-            if (result.available !== true) throw new Error('站点未安装后台生成服务，请为令牌添加「帐户 → Workers 脚本 → 编辑」权限后更新测试版');
+            if (result.available !== true) throw new Error('站点未安装后台生成服务，请新建令牌后到分发站「一键部署」重新部署');
         }
         async function stop(record) {
             // 先结束本机补收；通知后台失败时只保留重试记录，不再占用这段对话。

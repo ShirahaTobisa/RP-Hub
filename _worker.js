@@ -3240,7 +3240,7 @@ async function handleSelfUpdateApply(request, env, body) {
     const bundle = validateReleaseBundle(JSON.parse(new TextDecoder().decode(bytes)), version.tag);
     // 后台生成服务安装失败（多半是旧令牌没有权限）只带回原因，不挡站点更新；完整报错记在日志里。
     const chatJobs = !bundle.chatJobs ? undefined : await ensureChatJobs(target, bundle.chatJobs).then(() => ({ ready: true }),
-        (error) => (console.warn(error.message), { ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' : error.message.replace(/（\/[^）]*）/, '').replace(/\.$/, '') }));
+        (error) => (console.warn(error.message), { ready: false, error: [401, 403].includes(error.cfStatus) ? '令牌缺少权限，请新建令牌后到分发站「一键部署」重新部署' : error.message.replace(/（\/[^）]*）/, '').replace(/\.$/, '') }));
     const deployment = await deployReleaseBundle(target, bundle);
     return json({ ok: true, version: version.tag, deployment, chatJobs });
 }

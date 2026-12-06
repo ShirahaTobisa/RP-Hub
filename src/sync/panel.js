@@ -645,7 +645,7 @@
         const service = await fetch('/api/rp-chat-jobs', { cache: 'no-store' }).then((response) => response.json()).catch(() => null);
         if (service?.available !== true) {
             input.checked = false;
-            window.RPHubUI.toast(service ? '站点未安装后台生成服务，请为令牌添加「帐户 → Workers 脚本 → 编辑」权限后更新测试版' : '网络连接失败，请稍后重试', { kind: 'error', duration: 6000 });
+            window.RPHubUI.toast(service ? '站点未安装后台生成服务，请新建令牌后到分发站「一键部署」重新部署' : '网络连接失败，请稍后重试', { kind: 'error', duration: 6000 });
             return;
         }
         localStorage.setItem(CHAT_BACKGROUND_KEY, '1');
