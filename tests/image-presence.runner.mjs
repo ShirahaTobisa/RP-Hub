@@ -46,6 +46,14 @@ try {
     await openSettings();
     const savedWorldbook = await page.evaluate(() => vm().worldInfo.find(item => item.comment === '自动生图').content);
     assert.ok(savedWorldbook.includes(original));
+    const presenceToast = () => page.evaluate(() => vm().toasts.find(item => String(item.message).startsWith('生图主角出镜'))?.message || '');
+    // 生成时别的插件或脚本自己发的请求不带自动生图提示词，不能提醒没生效。
+    await page.evaluate(async base => {
+        vm().isGenerating = true;
+        try { await fetch(base + '/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'side', messages: [{ role: 'user', content: '附带请求' }] }) }); }
+        finally { vm().isGenerating = false; }
+    }, harness.url);
+    assert.equal(await presenceToast(), '');
     const labels = { natural: '自然出镜', hidden: '遮脸背影', pov: '第一视角' };
     for (const mode of Object.keys(expected)) {
         await page.locator('[data-rph-workshop-attach="image-presence"] button[aria-haspopup="listbox"]').click();
@@ -63,6 +71,14 @@ try {
     await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__, { timeout: 45000 });
     await openSettings();
     assert.equal(await page.locator('#rph-image-presence').inputValue(), 'pov');
+    // 自动生图提示词里那句被改掉时才提醒。
+    await page.evaluate(async original => {
+        const entry = vm().worldInfo.find(item => item.comment === '自动生图');
+        entry.content = entry.content.replace(original, '特别提示：改过的要求。');
+        vm().currentView = 'chat'; vm().userInput = '继续'; await vm().sendMessage();
+    }, original);
+    await page.waitForFunction(() => !vm().isGenerating);
+    assert.equal(await presenceToast(), '生图主角出镜未生效：自动生图提示词被改过');
     assert.deepEqual(errors, []);
     console.log('PASS image presence: three modes, name rule, unchanged worldbook and persisted setting');
 } finally {

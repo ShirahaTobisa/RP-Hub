@@ -9,7 +9,7 @@
         pov: '特别提示：user或主角参与画面时，以第一视角表现，不展示其脸部和头部，并将第一视角相关提示词作为Character Prompt添加。'
     };
     RPHubSDK.register({
-        id: 'image-presence', name: '生图主角出镜', version: '1.0.1', requiresApi: 10,
+        id: 'image-presence', name: '生图主角出镜', version: '1.0.2', requiresApi: 10,
         init(ctx) {
             const saved = ctx.storage.get('mode');
             let mode = Object.hasOwn(prompts, saved) ? saved : 'natural';
@@ -27,10 +27,12 @@
             }});
             ctx.requests.onChat(({ messages }) => {
                 if (!ctx.app.get('isAutoImageGenEnabled')) return;
-                let found = false;
+                // 只认带自动生图提示词的请求：别的插件或脚本在生成时自己发的请求本来就没有这段，不算没生效。
+                let seen = false, found = false;
                 const replace = text => {
-                    if (typeof text !== 'string' || !text.includes(original)) return text;
+                    if (typeof text !== 'string' || !text.includes('<auto_image_gen>')) return text;
                     return text.replace(/<auto_image_gen>[\s\S]*?<\/auto_image_gen>/g, block => {
+                        seen = true;
                         if (!block.includes(original)) return block;
                         found = true;
                         return block.replace(original, prompts[mode]);
@@ -42,9 +44,9 @@
                         for (const part of message.content) if (part.type === 'text') part.text = replace(part.text);
                     }
                 }
-                if (!found && !warned) {
+                if (seen && !found && !warned) {
                     warned = true;
-                    ctx.ui.toast('生图主角出镜未生效：没有找到自动生图提示词');
+                    ctx.ui.toast('生图主角出镜未生效：自动生图提示词被改过');
                 }
             });
         }
