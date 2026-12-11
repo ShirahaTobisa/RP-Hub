@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import worker from '../_worker.js';
 
-const site = 'https://rph.example', env = { RP_SYNC_PASSWORD: 'site-password' }, calls = [];
+const site = 'https://rph.example', proxied = 'https://rph-proxied.example', env = { RP_SYNC_PASSWORD: 'site-password' }, calls = [];
 const originalFetch = globalThis.fetch;
-const request = (target, { password = env.RP_SYNC_PASSWORD, config = env, method = 'POST' } = {}) => worker.fetch(new Request(site + '/api/rp-userscript-proxy', {
+const request = (target, { password = env.RP_SYNC_PASSWORD, config = env, method = 'POST', headers = { origin: site } } = {}) => worker.fetch(new Request(site + '/api/rp-userscript-proxy', {
     method: 'POST', body: method === 'GET' ? undefined : 'script body',
-    headers: { origin: site, 'x-rp-sync-password': password,
+    headers: { ...headers, 'x-rp-sync-password': password,
         'x-rph-proxy-request': encodeURIComponent(JSON.stringify({ url: target, method, headers: [['authorization', 'Bearer script-key']] })) }
 }), config, {});
 try {
@@ -19,6 +19,8 @@ try {
     assert.equal((await request('https://api.example/result', { config: {} })).status, 403);
     assert.equal((await request('https://api.example/result', { password: '' })).status, 401);
     assert.equal((await request('https://127.0.0.1/secret')).status, 400);
+    assert.equal((await request('https://api.example/result', { headers: { origin: proxied } })).status, 403);
+    assert.equal((await request('https://api.example/result', { headers: { origin: site, 'sec-fetch-site': 'cross-site' } })).status, 403);
     assert.equal(calls.length, 0);
     const response = await request('https://api.example/result');
     assert.equal(response.status, 200);
@@ -37,5 +39,7 @@ try {
     const count = calls.length;
     assert.equal((await request('https://api.example/private')).status, 400);
     assert.equal(calls.length, count + 1, 'private redirect is rejected before fetching');
-    console.log('PASS authenticated public HTTPS userscript proxy, binary response, credentials and redirects');
+    // 经优选域名或反代访问：站点看到的地址和浏览器里的不同，浏览器标了 same-origin 就放行。
+    assert.equal((await request('https://api.example/result', { headers: { origin: proxied, 'sec-fetch-site': 'same-origin' } })).status, 200);
+    console.log('PASS authenticated public HTTPS userscript proxy, binary response, credentials, redirects and origin check');
 } finally { globalThis.fetch = originalFetch; }

@@ -4,8 +4,7 @@ async function handleUserscriptProxy(request, env, url) {
     if (request.method !== 'POST') return error('只接受 POST 请求', 405);
     if (!getSyncPassword(env)) return error('请先为站点配置同步密码', 403);
     if (!await isRequestAuthorized(request, env)) return error('请先登录站点同步', 401);
-    if (request.headers.get('sec-fetch-site') === 'cross-site'
-        || (request.headers.has('origin') && request.headers.get('origin') !== url.origin)) return error('请从当前站点操作', 403);
+    if (isCrossSiteRequest(request, url)) return error('请从当前站点操作', 403);
     let options, headers;
     try {
         options = JSON.parse(decodeURIComponent(request.headers.get('x-rph-proxy-request') || ''));

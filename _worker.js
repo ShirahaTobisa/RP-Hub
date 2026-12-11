@@ -271,6 +271,12 @@ async function isRequestAuthorized(request, env) {
     return timingSafeTextEqual(providedPassword, expectedPassword);
 }
 
+// 站点经优选域名或反代访问时，自己看到的地址和浏览器里的不同；浏览器标了 same-origin 的请求按本站处理。
+function isCrossSiteRequest(request, url) {
+    const site = request.headers.get('sec-fetch-site'), from = request.headers.get('origin');
+    return site === 'cross-site' || (from !== null && from !== url.origin && site !== 'same-origin');
+}
+
 async function handleAuthStatus(request, env) {
     const authRequired = Boolean(getSyncPassword(env));
     const authenticated = !authRequired || await isRequestAuthorized(request, env);
@@ -5077,8 +5083,7 @@ async function handleUserscriptProxy(request, env, url) {
     if (request.method !== 'POST') return error('只接受 POST 请求', 405);
     if (!getSyncPassword(env)) return error('请先为站点配置同步密码', 403);
     if (!await isRequestAuthorized(request, env)) return error('请先登录站点同步', 401);
-    if (request.headers.get('sec-fetch-site') === 'cross-site'
-        || (request.headers.has('origin') && request.headers.get('origin') !== url.origin)) return error('请从当前站点操作', 403);
+    if (isCrossSiteRequest(request, url)) return error('请从当前站点操作', 403);
     let options, headers;
     try {
         options = JSON.parse(decodeURIComponent(request.headers.get('x-rph-proxy-request') || ''));
@@ -5124,8 +5129,7 @@ async function handleChatJobs(request, env, url) {
     }
     if (!getSyncPassword(env)) return error('请先为站点配置同步密码', 403);
     if (!await isRequestAuthorized(request, env)) return error('同步密码错误', 401);
-    if (request.headers.get('sec-fetch-site') === 'cross-site'
-        || (request.headers.has('origin') && request.headers.get('origin') !== url.origin)) return error('请从当前站点操作', 403);
+    if (isCrossSiteRequest(request, url)) return error('请从当前站点操作', 403);
     const match = path.match(/^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/stop)?$/i);
     if (!match) return error('任务地址无效', 404);
     const token = request.headers.get('x-rph-chat-token') || '';

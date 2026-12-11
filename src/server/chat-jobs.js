@@ -8,8 +8,7 @@ async function handleChatJobs(request, env, url) {
     }
     if (!getSyncPassword(env)) return error('请先为站点配置同步密码', 403);
     if (!await isRequestAuthorized(request, env)) return error('同步密码错误', 401);
-    if (request.headers.get('sec-fetch-site') === 'cross-site'
-        || (request.headers.has('origin') && request.headers.get('origin') !== url.origin)) return error('请从当前站点操作', 403);
+    if (isCrossSiteRequest(request, url)) return error('请从当前站点操作', 403);
     const match = path.match(/^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/stop)?$/i);
     if (!match) return error('任务地址无效', 404);
     const token = request.headers.get('x-rph-chat-token') || '';
