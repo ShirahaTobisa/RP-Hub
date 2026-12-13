@@ -129,6 +129,66 @@ await data(await api('/jobs/' + ID), 404);
 assert.equal((await call('/__h3/media/' + ID + '?kind=video')).status, 404);
 console.log('PASS H3 lists the library by character, counts videos in the storage report and deletes for good');
 
+// 封面连续失败时，已经存好的视频立刻进片库。上游过期后仍可读，恢复后只补封面。
+const serviceFetch = globalThis.fetch;
+let posterFailures = 0;
+globalThis.fetch = async (input, init) => {
+    if (new URL(input).pathname.endsWith('/poster')) {
+        posterFailures++;
+        return new Response(null, { status: 503 });
+    }
+    return serviceFetch(input, init);
+};
+const posterJob = upstream.job.id = 'poster503';
+const posterKeys = 'rp-h3/jobs/' + posterJob + '/';
+const posterPath = '/jobs/' + posterJob;
+await data(await api(posterPath));
+await Promise.all(pending.splice(0));
+assert.equal(posterFailures, 2, 'a transient poster failure gets one background retry');
+const noPoster = (await data(await api('/library'))).items[0];
+assert.deepEqual([noPoster.h3JobId, noPoster.hasPoster, noPoster.posterKey], [posterJob, false, null]);
+const savedVideo = bucket.records.get(posterKeys + 'video.mp4');
+assert.deepEqual(savedVideo.bytes, video);
+upstream.gone = true;
+assert.equal((await data(await api(posterPath))).persisted, true);
+assert.equal((await call('/__h3/media/' + posterJob + '?kind=video')).status, 200);
+globalThis.fetch = serviceFetch;
+const originalDate = Date.UTC(2026, 9, 1);
+bucket.records.get(posterKeys + 'meta.json').uploaded = new Date(originalDate);
+const persist = () => api(posterPath + '/persist', { method: 'POST', body: {} });
+assert.equal((await data(await persist())).persisted, true);
+await Promise.all(pending.splice(0));
+const repaired = (await data(await api('/library'))).items[0];
+assert.deepEqual([repaired.hasPoster, repaired.posterKey, repaired.persistedAt], [true, posterKeys + 'poster.webp', noPoster.persistedAt]);
+assert.equal(bucket.records.get(posterKeys + 'video.mp4'), savedVideo, 'poster repair must not rewrite the video');
+assert.equal(bucket.records.get(posterKeys + 'meta.json').customMetadata.archivedAt, String(originalDate));
+upstream.gone = false;
+await data(await api(posterPath, { method: 'DELETE' }));
+
+// 让删除恰好发生在封面写入中途。迟到的写入应清掉，删除标记必须保留。
+const racingId = upstream.job.id = 'posterDelete';
+const racingKeys = 'rp-h3/jobs/' + racingId + '/';
+const normalPut = bucket.put.bind(bucket);
+const entered = Promise.withResolvers();
+const resume = Promise.withResolvers();
+bucket.put = async (key, value, options) => {
+    if (key === racingKeys + 'poster.webp') {
+        entered.resolve();
+        await resume.promise;
+    }
+    return normalPut(key, value, options);
+};
+assert.equal((await data(await api('/jobs/' + racingId + '/persist', { method: 'POST', body: {} }))).persisted, true);
+await entered.promise;
+assert.equal((await data(await api('/library'))).items[0].hasPoster, false);
+await data(await api('/jobs/' + racingId, { method: 'DELETE' }));
+resume.resolve();
+await Promise.all(pending.splice(0));
+assert.deepEqual([...bucket.records.keys()].filter((key) => key.startsWith(racingKeys)), [racingKeys + 'deleted']);
+bucket.put = normalPut;
+upstream.job.id = ID;
+console.log('PASS H3 registers videos before poster work, retries independently and honors deletion during a poster write');
+
 // 任务号是比不出先后的字母数字串：片库按存进来的时间从新到旧排，翻页从上一页最后一条接着往后；一次删多条也认它。
 for (const [index, id] of ['jbbb', 'jaaa', 'jccc', 'jccd'].entries()) {
     await bucket.put('rp-h3/jobs/' + id + '/video.mp4', video, { httpMetadata: { contentType: 'video/mp4' } });

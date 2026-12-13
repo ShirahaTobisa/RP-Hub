@@ -589,7 +589,7 @@
     // 服务器只认已经提交的数据，没提交前断掉的那次传上去的分片它不知道；这些分片在服务器上至少留 24 小时（清理只删 24 小时前上传、没人用的），
     // 所以 12 小时内传成功过的直接跳过。
     const UPLOADED_TRUST_MS = 12 * 60 * 60 * 1000;
-    async function sendStagedParts(indices) {
+    async function sendStagedParts(indices, repair = false) {
         const queue = [...indices];
         let done = 0;
         let failed = null;
@@ -601,7 +601,7 @@
                     if (!part) throw new Error('待上传的数据丢失，请重新上传。');
                     const id = `${part.checksum}.${part.encoding === 'gzip' ? 'gz' : 'bin'}`;
                     const uploadedAt = await syncStateStore('uploaded', 'readonly', (store) => store.get(id));
-                    if (!(uploadedAt > Date.now() - UPLOADED_TRUST_MS)) {
+                    if (repair || !(uploadedAt > Date.now() - UPLOADED_TRUST_MS)) {
                         await postUploadPart(part);
                         await syncStateStore('uploaded', 'readwrite', (store) => store.put(Date.now(), id));
                     }

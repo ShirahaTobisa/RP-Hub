@@ -56,7 +56,7 @@ const handleH3 = (() => {
         return results;
     }
     async function list(bucket, prefix, cursor, limit = 1000) {
-        const page = await bucket.list({ prefix, cursor: cursor || undefined, limit });
+        const page = await bucket.list({ prefix, cursor: cursor || undefined, limit, include: ['customMetadata'] });
         if (page.truncated && (!page.cursor || page.cursor === cursor)) throw failure('存储列表无法继续，请重试。', 503);
         return page;
     }

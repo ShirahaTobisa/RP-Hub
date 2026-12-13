@@ -51,7 +51,7 @@ export async function startHarness({ upstream, assets = process.env.RPH_PACKAGE_
                 const body = JSON.parse(Buffer.concat(buffers).toString());
                 requests.push(body);
                 if (latency) await new Promise(resolve => setTimeout(resolve, latency));
-                if (body.action === 'pull-manifest') {
+                if (body.action === 'pull-manifest' || body.action === 'status') {
                     response.setHeader('content-type', 'application/json');
                     response.end(JSON.stringify({ ok: true, remote: snapshot.remote }));
                 } else if (body.action === 'pull-json-part') {
@@ -140,7 +140,7 @@ export async function initializeFixture(page) {
                     const body = JSON.parse(init.body);
                     requests.push(body);
                     if (options.delay) await new Promise((resolve) => setTimeout(resolve, options.delay));
-                    if (body.action === 'pull-manifest') return Response.json({ ok: true, remote: snapshot.remote });
+                    if (body.action === 'pull-manifest' || body.action === 'status') return Response.json({ ok: true, remote: snapshot.remote });
                     if (body.action !== 'pull-json-part') return Response.json({ ok: true });
                     const selected = snapshot.chunks.slice(body.start, body.start + body.count);
                     const bytes = new Uint8Array(selected.reduce((sum, chunk) => sum + chunk.length, 0));

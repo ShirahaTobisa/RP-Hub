@@ -196,7 +196,10 @@
         const selected = chunkManifest.slice(start, start + count);
         const response = await postSyncBinary(remote.snapshotFormat === FORK_SNAPSHOT_FORMAT
             ? { action: 'fork-packs', checksums: selected.map((chunk) => chunk.checksum) }
-            : { action: 'pull-json-part', version: Number(remote.version), start, count },
+            : { action: 'pull-json-part', version: Number(remote.version), start, count,
+                ...(remote.etag && remote.offsets ? { range: {
+                    etag: remote.etag, offset: remote.offsets[start], length: remote.offsets[start + count] - remote.offsets[start] - 1
+                } } : {}) },
         { ...options, timeoutMs: transferTimeout(selected.reduce((sum, chunk) => sum + chunk.length, 0)) });
         const gzip = Number(remote.schemaVersion) === GZIP_SCHEMA_VERSION;
         const storedLengths = gzip ? String(response.partLengths || '').split(',').map(Number) : selected.map((chunk) => chunk.length);

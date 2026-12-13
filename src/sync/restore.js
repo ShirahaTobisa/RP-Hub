@@ -42,7 +42,7 @@
                     }
                 });
                 updateProgress(100, '正在核对云端数据…');
-                const confirmation = await postSync({ action: 'pull-manifest' });
+                const confirmation = await postSync({ action: 'status' });
                 const current = fork ? confirmation.fork : confirmation.remote;
                 if (!current
                     || Number(current.version) !== Number(remote.version)

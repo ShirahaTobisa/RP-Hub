@@ -18,7 +18,14 @@ function fakeBucket() {
     });
     return {
         store,
-        async get(key) { const item = store.get(key); return item ? view(item) : null; },
+        async get(key, options = {}) {
+            const item = store.get(key);
+            if (!item) return null;
+            if (options.onlyIf && options.onlyIf.etagMatches !== item.etag) return { etag: item.etag };
+            const range = options.range;
+            if (range) return view({ ...item, bytes: item.bytes.slice(range.offset, range.offset + range.length) });
+            return view(item);
+        },
         async head(key) { const item = store.get(key); return item ? view(item) : null; },
         async put(key, value, options = {}) {
             const current = store.get(key);
@@ -65,10 +72,11 @@ function snapshot(schemaVersion, texts) {
 }
 
 async function push(snap, expectedVersion, gzip) {
-    const created = await api({ action: 'upload-create', ...snap.meta });
+    const expectedRoot = (await api({ action: 'status' })).body.rootEtag;
+    const created = await api({ action: 'upload-create', ...snap.meta, expectedRoot });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     for (const index of created.body.missingIndices) assert.equal((await uploadPart(index, snap.raws[index], { gzip })).status, 200);
-    const done = await api({ action: 'upload-complete', ...snap.meta, expectedVersion });
+    const done = await api({ action: 'upload-complete', ...snap.meta, expectedVersion, expectedRoot });
     assert.equal(done.status, 200, JSON.stringify(done.body));
     await Promise.all(waits.splice(0));
     return created.body.missingIndices;
@@ -123,7 +131,7 @@ assert.equal(pulled.remote.schemaVersion, 4);
 assert.equal(pulled.gzip, false);
 assert.deepEqual(pulled.parts, v4.raws.map(String));
 assert.equal([...bucket.store.keys()].filter((key) => key.endsWith('.bin')).length, 3);
-console.log('PASS older test builds still push and pull uncompressed snapshots, kept apart from compressed chunks');
+console.log('PASS version 4 uncompressed snapshots round-trip separately from compressed chunks');
 
 // 清理旧块：最近几份清单（含压缩的）引用到的块都留着，没人引用的旧块才删。
 for (const item of bucket.store.values()) item.uploaded = new Date(Date.now() - 2 * DAY);
@@ -139,3 +147,73 @@ for (const key of referenced) assert.ok(bucket.store.has(key), `referenced chunk
 assert.ok([...referenced].some((key) => key.endsWith('.gz')));
 assert.equal(bucket.store.has('rp-sync/main/chunks/' + 'f'.repeat(64) + '.gz'), false, 'unreferenced old chunk should be cleaned up');
 console.log('PASS chunk cleanup keeps every chunk referenced by recent compressed or uncompressed manifests');
+
+// 分批下载只读取对应的清单范围，且偏移只适用于同一次提交。
+const pullRange = (remote, start, count, shift = 0) => api({
+    action: 'pull-json-part', version: remote.version, start, count,
+    range: { etag: remote.etag, offset: remote.offsets[start] + shift, length: remote.offsets[start + count] - remote.offsets[start] - 1 }
+});
+const originalGet = bucket.get;
+const { remote: ranged } = (await api({ action: 'pull-manifest', ranges: true })).body;
+assert.equal(ranged.offsets.length, 4);
+bucket.get = async (key, options) => {
+    if (key === 'rp-sync/main/manifest.json') assert.ok(options?.range, 'status or range read fetched a full manifest');
+    return originalGet(key, options);
+};
+const summary = (await api({ action: 'status' })).body;
+assert.equal(summary.rootEtag, ranged.etag);
+assert.equal(summary.remote.chunkManifest, undefined);
+const tail = await pullRange(ranged, 1, 2);
+assert.equal(tail.status, 200);
+assert.deepEqual(zlib.gunzipSync(await tail.arrayBuffer()), Buffer.concat(v6c.raws.slice(1)));
+assert.equal((await pullRange(ranged, 1, 1, 1)).status, 409);
+bucket.get = originalGet;
+const missingKey = 'rp-sync/main/chunks/' + v6c.meta.chunkManifest[1].checksum + '.gz';
+await bucket.delete(missingKey);
+assert.deepEqual((await api({ action: 'status', verifyChecksum: ranged.checksum })).body.repair, [1]);
+assert.deepEqual((await api({ action: 'upload-create', ...v6c.meta })).body.missingIndices, [1]);
+const repair = await api({ action: 'upload-complete', ...v6c.meta, expectedVersion: 4 });
+assert.equal(repair.status, 409);
+assert.deepEqual(repair.body.missingIndices, [1]);
+assert.deepEqual(await push(v6c, 4, true), [1]);
+assert.deepEqual((await pull()).parts, v6c.raws.map(String));
+console.log('PASS pinned manifest ranges, summary-only status and same-version missing chunk repair');
+
+// 清理已选中旧 X，删除尚未返回时重传同名 X。不能提交一个即将缺块的根清单。
+const x = snapshot(6, [line('x', 777)]);
+const keyX = 'rp-sync/main/chunks/' + x.meta.chunkManifest[0].checksum + '.gz';
+await uploadPart(0, x.raws[0], { gzip: true });
+bucket.store.get(keyX).uploaded = new Date(Date.now() - 25 * 3600000);
+const originalDelete = bucket.delete;
+const deleting = Promise.withResolvers(), release = Promise.withResolvers();
+bucket.delete = async keys => {
+    if ([].concat(keys).includes(keyX)) {
+        deleting.resolve();
+        await release.promise;
+    }
+    return originalDelete(keys);
+};
+const change = snapshot(6, [line('y', 401)]);
+const background = push(change, 4, true);
+await Promise.race([deleting.promise, background.then(() => assert.fail('expected X to be collected'))]);
+const root = (await api({ action: 'status' })).body.rootEtag;
+const commitX = () => api({ action: 'upload-complete', ...x.meta, expectedVersion: 5, expectedRoot: root });
+assert.equal((await uploadPart(0, x.raws[0], { gzip: true })).status, 200);
+assert.equal((await commitX()).status, 503);
+release.resolve();
+await background;
+bucket.delete = originalDelete;
+assert.equal((await commitX()).body.code, 'RP_SYNC_MISSING');
+assert.equal((await uploadPart(0, x.raws[0], { gzip: true })).status, 200);
+assert.equal((await commitX()).status, 200);
+await Promise.all(waits.splice(0));
+assert.deepEqual((await pull()).parts, x.raws.map(String));
+assert.equal((await pullRange(ranged, 1, 1)).status, 409);
+assert.equal((await api({ action: 'upload-create', ...change.meta, expectedRoot: root })).status, 409);
+assert.equal((await api({ action: 'upload-complete', ...change.meta, expectedRoot: root, expectedVersion: 6 })).status, 409);
+assert.equal((await commitX()).body.alreadyCommitted, true, 'lost completion response must be idempotent');
+assert.equal((await api({ action: 'upload-create', ...change.meta })).status, 428);
+assert.equal((await api({ action: 'upload-complete', ...change.meta, expectedVersion: 6 })).status, 428);
+assert.equal((await api({ action: 'upload-complete', ...x.meta, expectedVersion: 5 })).body.alreadyCommitted, true);
+assert.equal((await api({ action: 'status' })).body.remote.checksum, x.meta.checksum);
+console.log('PASS delayed GC blocks publication until repaired, stale roots cannot overwrite, replay is idempotent');

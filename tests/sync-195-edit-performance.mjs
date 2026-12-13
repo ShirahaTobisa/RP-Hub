@@ -30,7 +30,7 @@ async function run(baseline, action) {
             await new Promise(resolve => setTimeout(resolve, 20));
             if (typeof init.body !== 'string') { uploadedBytes += init.body.byteLength; return Response.json({ ok: true }); }
             const body = JSON.parse(init.body);
-            if (body.action === 'pull-manifest') return Response.json({ ok: true, remote });
+            if (body.action === 'pull-manifest' || body.action === 'status') return Response.json({ ok: true, remote });
             if (body.action === 'upload-create') {
                 target = body;
                 return Response.json({ ok: true, previousVersion: 1,

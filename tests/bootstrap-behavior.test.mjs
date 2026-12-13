@@ -659,7 +659,7 @@ async function testV4PullCompatibilityAndValidation() {
     globalThis.fetch = async (_input, init) => {
         const payload = JSON.parse(init.body);
         actions.push(payload.action);
-        if (payload.action === 'pull-manifest') return jsonResponse({ ok: true, remote: validRemote });
+        if (payload.action === 'pull-manifest' || payload.action === 'status') return jsonResponse({ ok: true, remote: validRemote });
         if (payload.action === 'pull-json-part') {
             const start = Number(payload.start);
             const count = Number(payload.count);
@@ -880,7 +880,7 @@ async function testLargeStreamingRoundTrip() {
         }
 
         const request = JSON.parse(init.body);
-        if (request.action === 'pull-manifest') return jsonResponse({ ok: true, remote });
+        if (request.action === 'pull-manifest' || request.action === 'status') return jsonResponse({ ok: true, remote });
         if (request.action === 'upload-create') {
             pendingManifest = structuredClone(request);
             return jsonResponse({
@@ -1120,87 +1120,67 @@ async function testPushSelfCheckAndConflictWorkflow() {
     const createPayloads = [];
     const completePayloads = [];
     const partBodies = [];
-    let createCount = 0;
-    let completeCount = 0;
+    const savedUi = globalThis.RPHubUI;
+    let version = 40, accepted = false;
+    let remote = { checksum: 'other', version, snapshotFormat: 'rp-sync-jsonl-v1', schemaVersion: 4 };
     globalThis.__bootstrapScanProfiles = [];
     globalThis.__bootstrapIterateSnapshotProfiles = [];
-    globalThis.RPHubCharStore = {
-        async assertPushAllowed() { events.push('self-check'); }
-    };
+    globalThis.RPHubCharStore = { async assertPushAllowed() { events.push('self-check'); } };
     globalThis.RPH_R2_FLUSH_PERSISTENCE = async () => { events.push('bridge'); };
+    globalThis.RPHubUI = { async confirm(options) {
+        assertEqual(options.confirmText, '覆盖云端', 'conflict must offer an explicit overwrite');
+        events.push('confirm');
+        return accepted;
+    } };
     globalThis.fetch = async (input, init) => {
         const url = new URL(String(input), location.href);
         if (url.searchParams.get('action') === 'upload-part') {
             events.push('upload-part');
-            partBodies.push(new TextDecoder().decode(init.body));
-            return jsonResponse({
-                ok: true,
-                partNumber: Number(url.searchParams.get('partNumber')),
-                key: `part-${url.searchParams.get('index')}`
-            });
+            partBodies.push(new Uint8Array(init.body));
+            return jsonResponse({ ok: true, partNumber: 1, key: 'part-0' });
         }
-
         const payload = JSON.parse(init.body);
         events.push(payload.action);
-        if (payload.action === 'pull-manifest') {
-            const latest = createPayloads.at(-1);
-            return jsonResponse({
-                ok: true,
-                remote: {
-                    checksum: completeCount >= 4 ? latest?.checksum || 'different' : 'different',
-                    version: completeCount >= 4 ? 44 : 40,
-                    snapshotFormat: 'rp-sync-jsonl-v1',
-                    schemaVersion: 4
-                }
-            });
-        }
+        if (payload.action === 'status') return jsonResponse({ ok: true, rootEtag: 'root-' + version, remote });
         if (payload.action === 'upload-create') {
             createPayloads.push(payload);
-            const previousVersion = 40 + createCount;
-            createCount += 1;
-            return jsonResponse({ ok: true, previousVersion, missingIndices: [0] });
+            return jsonResponse({ ok: true, previousVersion: version, missingIndices: [0] });
         }
         if (payload.action === 'upload-complete') {
             completePayloads.push(payload);
-            completeCount += 1;
-            if (completeCount <= 3) return jsonResponse({ ok: false, error: 'simulated conflict' }, 409);
-            return jsonResponse({ ok: true, version: 44 });
+            version++;
+            if (completePayloads.length <= 2) {
+                remote = { ...remote, checksum: 'new-' + version, version };
+                return jsonResponse({ ok: false, code: 'RP_SYNC_CONFLICT', error: 'simulated conflict' }, 409);
+            }
+            remote = { ...payload, version };
+            return jsonResponse({ ok: true, version });
         }
         throw new Error(`unexpected push action ${payload.action}`);
     };
 
     try {
         await api.pushToServer();
+        assertDeepEqual(events, [
+            'self-check', 'bridge', 'status', 'upload-create', 'upload-part', 'upload-complete', 'status', 'confirm'
+        ], 'a conflict must not submit the old snapshot again without consent');
+        assertEqual(remote.checksum, 'new-41', 'declining must keep the other device’s snapshot');
+        assertEqual(api.state.statusText, '已取消上传。');
+        accepted = true;
+        await api.pushToServer();
+        assertEqual(api.state.statusText, '上传成功。');
+        assertDeepEqual(completePayloads.map(item => item.expectedVersion), [40, 41, 42]);
+        assertDeepEqual(completePayloads.map(item => item.expectedRoot), ['root-40', 'root-41', 'root-42']);
+        assertDeepEqual(createPayloads.map(item => item.expectedRoot), ['root-40', 'root-41', 'root-42']);
+        assertEqual(events.filter(event => event === 'confirm').length, 2);
+        assertEqual(partBodies.length, 1, 'confirmed retry must reuse staged chunks');
+        assertEqual(completePayloads[1].checksum, completePayloads[2].checksum);
+        assertDeepEqual(globalThis.__bootstrapScanProfiles, ['cdc', 'cdc']);
     } finally {
         globalThis.fetch = nativeFetch;
+        globalThis.RPHubUI = savedUi;
         localStorage.removeItem('rp_hub_behavior_test');
     }
-
-    // 要传的分片第一次就存进本机暂存并传上去了：冲突重试时不再重新生成，也不再重传已经传成功的分片（服务器上已经有了）。
-    assertDeepEqual(events, [
-        'self-check', 'bridge', 'pull-manifest',
-        'upload-create', 'upload-part', 'upload-complete',
-        'upload-create', 'upload-complete',
-        'upload-create', 'upload-complete',
-        'upload-create', 'upload-complete', 'pull-manifest'
-    ], 'push did not run self-check first or retry the complete workflow');
-    assertDeepEqual(globalThis.__bootstrapScanProfiles, ['cdc'],
-        'push performed more than one manifest scan before upload');
-    assertEqual(globalThis.__bootstrapIterateSnapshotProfiles.length, 2,
-        'push should scan once for the plan and once to stage the missing parts');
-    assertEqual(createPayloads.length, 4, '409 handling did not perform first attempt plus three retries');
-    assertEqual(completePayloads.length, 4, '409 handling did not retry upload-complete three times');
-    assertEqual(partBodies.length, 1, '409 retries resent a part that was already uploaded');
-    assert(createPayloads.every((payload) => payload.checksum === createPayloads[0].checksum),
-        '409 retries did not reuse the snapshot checksum');
-    assert(createPayloads.every((payload) => payload.totalBytes === createPayloads[0].totalBytes),
-        '409 retries did not reuse the snapshot byte length');
-    assert(partBodies.every((body) => body === partBodies[0]), '409 retries uploaded different snapshot bytes');
-    assertDeepEqual(completePayloads.map((payload) => payload.expectedVersion), [40, 41, 42, 43],
-        'upload-complete did not use each new session previousVersion');
-    assert(completePayloads.every((payload) => payload.checksum === createPayloads[0].checksum),
-        'upload-complete checksum diverged from the reused snapshot');
-    assertEqual(api.state.statusText, '上传成功。', 'push did not finish successfully after the fourth session');
 }
 
 async function testExternalizedStorageAssignmentGate() {

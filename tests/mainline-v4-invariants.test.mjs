@@ -36,11 +36,13 @@ for (const [relativePath, expectedHash] of protectedFiles) {
 const workerSource = fs.readFileSync(path.join(root, '_worker.js'), 'utf8');
 const workshopInjection = '<script src="/DB/module-loader.js?v=r2-workshop-1"></script>';
 assert.equal(workerSource.split(workshopInjection).length - 1, 1, 'workshop loader injection must occur exactly once');
+// Re-pin the reviewed sync GC, ranged downloads and rollback changes covered by
+// sync-gzip, fork-migration and app-update-rollback. Other baseline checks stay fixed.
 const stableWorkerSegments = [
-    ['sync CAS/history/GC core', 'function getChunkLength', 'function buildRemoteInfo', '249EB45190B0DB34C3BFB46D3467AE217E1E2F4A60C5CF592FBFAC49DF8DEC53'],
-    ['pull-json-part handler', 'async function handlePullJsonPart', 'async function handleUploadCreate', 'C15F56C6C6AB3C7473072619DB44813C9DCDA0088FCB50776382218A7C6A8689'],
+    ['sync CAS/history/GC core', 'function getChunkLength', 'function buildRemoteInfo', '1204DBC19ECF6D549552E47ECE52A029B2ACAF4DD607AC4F5796E49F5F3A2339'],
+    ['pull-json-part handler', 'async function handlePullJsonPart', 'async function handleUploadCreate', 'B6785B6FF99164996858AF9ECE106BA0A455D363CA1487BFF9F2B42AE8705318'],
     ['upload-part handler', 'async function handleUploadPart', 'async function handleUploadComplete', '2A8595FE8B1E36F8C24D67C300A169ECB722D572A4D729CC96910FE496A68EED'],
-    ['app-update implementation', 'function buildGitHubHeaders', 'async function handleJsonApi', 'FC0665E27673E9F33A021E49969F71C8CBA5FBBC5D39FC76AB943BB15D2C7BF5']
+    ['app-update implementation', 'function buildGitHubHeaders', 'async function handleJsonApi', 'B3208725F42593E94C2D356A76B084FDE9B7AD0E26D79ED9AFDD8F4362DDBB01']
 ];
 
 for (const [label, startMarker, endMarker, expectedHash] of stableWorkerSegments) {
@@ -53,7 +55,7 @@ const stableBootstrapUpdateSegments = [
     ['version rendering', 'function renderAppUpdateVersions', 'async function checkAppUpdate', 'BA415346FD6C556F436ABF55212AC1C146ED90000B17E572CBA9CE77FD9F505B'],
     ['update check', 'async function checkAppUpdate', 'async function applyAppUpdate', '28703EC74FC6077428B7F57B81A735A748096A9A499E9932A9F132661CF27245'],
     ['update apply', 'async function applyAppUpdate', 'async function rollbackAppUpdate', '16B6F8D494CEDB027FEA1A80EA7E814AB5B2E39BC1535227B1980D53AAF2FC6C'],
-    ['update rollback', 'async function rollbackAppUpdate', 'async function submitSyncPassword', 'BB4F09EDCC62E5945E9BB24CAA08E852CB2CBC13AB7764A50C83CA682CA94926'],
+    ['update rollback', 'async function rollbackAppUpdate', 'async function submitSyncPassword', 'C6F99117A4D7783C882BD1C88596926519016962B9F2B65B51A1B743F4C908EB'],
     ['update modal wiring', 'function ensureModal', 'function rememberSyncFocus', '539CCE72BB85B19222DB298B6369EF325AFDE90B120B665C69A5CA6C481BA5C0']
 ];
 

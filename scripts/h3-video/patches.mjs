@@ -52,12 +52,87 @@ export const patches = [
         `id: "${id}",\n      title: "${title}",\n      tag: "${tag}",\n      desc: "${desc}",`])
 ];
 
-// 上游 page/_worker.js 里 H3 一段要改的地方，写法同上。目前只有一件事：任务号从整数改成字符串（h3JobId 在 src/server/videos/head.js）。
+// 上游 page/_worker.js 里 H3 一段要改的地方，写法同上。任务号按字符串处理（h3JobId 在 src/server/videos/head.js）。
 export const serverPatches = [
     ['    if (!job || !Number.isSafeInteger(job.id) || job.id <= 0 || expectedId !== undefined && job.id !== expectedId || ![',
         '    const id = h3JobId(job?.id);\n    if (!id || expectedId !== undefined && id !== h3JobId(expectedId) || !['],
     ['    return {\n        id: job.id,\n        status: job.status,', '    return {\n        id,\n        status: job.status,'],
-    // 片库：按归档时间从新到旧排，翻页记住「时间.任务号」，页尾那条删掉后也能接着往后。
+    // 先登记已存好的视频。封面独立补存，失败后再次查看任务或点保存时，仅重试缺失的封面。
+    [/        let hasPoster = false;\n        if \(job\.has_poster\) \{[\s\S]*?\n        \}\n\n        const storedCtx =/, '        const storedCtx ='],
+    ['            hasPoster,\n            videoKey:', '            hasPoster: false,\n            ...(job.has_poster ? { posterPending: true } : {}),\n            videoKey:'],
+    ['            posterKey: hasPoster ? keys.poster : null,', '            posterKey: null,'],
+    [`        // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
+        if (await isH3Deleted(bucket, id)) {
+            await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+            state(env).storage = null;
+            throw h3Deleted();
+        }`, `        await checkH3DeleteAfterWrite(env, id);
+    }
+}
+
+// 其他实例也可能在删除之后才写完。保留墓碑并回收迟到的写入。
+async function checkH3DeleteAfterWrite(env, id) {
+    const bucket = env.RP_SYNC_R2;
+    if (await isH3Deleted(bucket, id)) {
+        const keys = h3Keys(id);
+        await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+        state(env).storage = null;
+        throw h3Deleted();
+    }
+}
+
+async function persistH3Poster(env, base, card, saved) {
+    if (!saved?.posterPending || !base || !card) return;
+    const bucket = env.RP_SYNC_R2;
+    const id = saved.h3JobId;
+    const keys = h3Keys(id);
+    const current = await bucket.get(keys.meta);
+    if (!current) return;
+    const meta = await readJson(current, 65536);
+    if (meta.h3JobId !== id || !meta.posterPending || await isH3Deleted(bucket, id)) return;
+    try {
+        if (!(await bucket.head(keys.poster))?.size) {
+            let poster;
+            try {
+                poster = await fetchH3Media(base, card, id, 'poster');
+            } catch (error) {
+                if (error instanceof H3ApiError && (error.code !== 'h3_upstream_error' || error.status < 500)) return;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                if (await isH3Deleted(bucket, id)) return;
+                poster = await fetchH3Media(base, card, id, 'poster');
+            }
+            if (await isH3Deleted(bucket, id)) {
+                await poster.body?.cancel();
+                return;
+            }
+            await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
+            state(env).storage = null;
+        }
+        delete meta.posterPending;
+        meta.hasPoster = true;
+        meta.posterKey = keys.poster;
+        await bucket.put(keys.meta, serializeH3Meta(meta), {
+            httpMetadata: { contentType: 'application/json; charset=utf-8' },
+            customMetadata: { archivedAt: String(current.uploaded.getTime()) },
+            onlyIf: { etagMatches: current.etag }
+        });
+    } finally {
+        await checkH3DeleteAfterWrite(env, id);`],
+    [`    if (bucket && !meta && job.status === 'done' && job.has_video) {
+        background(ctx, persistH3Job(env, base, card, job));
+    }`, `    if (bucket && job.status === 'done' && job.has_video) {
+        if (!meta) background(ctx, persistH3Job(env, base, card, job).then(saved => persistH3Poster(env, base, card, saved)));
+        else if (meta.posterPending && job.has_poster) background(ctx, persistH3Poster(env, base, card, meta));
+    }`],
+    [`                if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));`, `                if (saved) {
+                    if (saved.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, saved));
+                    return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                }`],
+    [`                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));`,
+        `                const meta = await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''));
+                if (meta.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, meta));
+                return reply(h3JobDetails(job, meta));`],
+    // 片库：按归档时间从新到旧排，补封面不改变归档时间。翻页记住「时间.任务号」，页尾那条删掉后也能接着往后。
     ['    const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;', String.raw`    const cursor = /^(\d{1,15})\.([A-Za-z0-9_-]{1,64})$/.exec(options.cursor || '');
     const newestFirst = (aTime, aId, bTime, bId) => bTime - aTime || (aId < bId ? 1 : aId > bId ? -1 : 0);`],
     ['    const metaIds = new Set();\n', '    const metaIds = new Map();\n'],
@@ -69,7 +144,7 @@ export const serverPatches = [
             if (!match) continue;
             const id = match[1];
 `],
-    ['            else if (object.size) metaIds.add(id);', '            else if (object.size) metaIds.set(id, new Date(object.uploaded || 0).getTime());'],
+    ['            else if (object.size) metaIds.add(id);', '            else if (object.size) metaIds.set(id, Number(object.customMetadata?.archivedAt) || new Date(object.uploaded || 0).getTime());'],
     ['    const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);',
         '    const allIds = [...metaIds].filter(([id]) => !deletedIds.has(id)).sort((a, b) => newestFirst(a[1], a[0], b[1], b[0])).map(([id]) => id);'],
     ['    const eligible = afterCursor ? allIds.filter(id => id < afterCursor) : allIds;', '    const eligible = cursor ? allIds.filter(id => newestFirst(Number(cursor[1]), cursor[2], metaIds.get(id), id) < 0) : allIds;'],

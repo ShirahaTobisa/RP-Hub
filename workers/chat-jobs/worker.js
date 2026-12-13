@@ -39,6 +39,30 @@ async function readRequestBody(request) {
     } finally { reader.releaseLock(); }
 }
 
+// 只在 SSE 空行处分派事件。保留行首偏移，跨块的 CRLF 和长行都只扫描一次。
+function sseEndDetector() {
+    const decoder = new TextDecoder();
+    let start = 0, done, event = '';
+    return (bytes, from, end) => {
+        for (let i = from; i < end; i++) {
+            if (bytes[i] !== 10 && bytes[i] !== 13) continue;
+            if (bytes[i] === 10 && bytes[i - 1] === 13) { start = i + 1; continue; }
+            if (i === start) {
+                if (done && (!event || event === 'message')) return true;
+                done = undefined;
+                event = '';
+            } else {
+                const line = decoder.decode(bytes.subarray(start, i));
+                // 多个 data 字段会合并成一条多行消息，不能仅凭其中一行结束。
+                if (line === 'data' || line.startsWith('data:')) done = done === undefined && line.slice(5).trim() === '[DONE]';
+                if (line === 'event' || line.startsWith('event:')) event = line.slice(6).trim();
+            }
+            start = i + 1;
+        }
+        return false;
+    };
+}
+
 export class ChatJob extends DurableObject {
     constructor(ctx, env) {
         super(ctx, env);
@@ -100,6 +124,11 @@ export class ChatJob extends DurableObject {
         const url = new URL(request.url);
         if (this.job && hash !== this.job.token) return result({ ok: false, error: '后台任务已失效，请重新发送' }, 401);
         if (request.method === 'POST' && url.pathname === '/') {
+            if (this.job) {
+                // 已判重，直接丢弃转发中的字节，不拼接或解码。提前 cancel 会让转发端在回包后继续读流。
+                await request.body?.pipeTo(new WritableStream()).catch(() => {});
+                return result({ ok: true, state: this.job.state }, 202);
+            }
             let options;
             try {
                 options = JSON.parse(decodeURIComponent(request.headers.get('x-rph-chat-request') || ''));
@@ -139,11 +168,11 @@ export class ChatJob extends DurableObject {
                 if (this.job.state !== 'interrupted') return result({ ok: false, error: '回复数据校验失败' }, 400);
                 return result({ ok: true, state: 'interrupted', status: this.job.status,
                     headers: this.job.content_type ? [['content-type', this.job.content_type]] : [],
-                    offset, nextOffset: offset, data: '', error: '后台生成已中断，请重新生成' });
+                    offset, nextOffset: offset, hasMore: false, data: '', error: this.job.error });
             }
             return result({ ok: true, state: this.job.state, status: this.job.status,
                 headers: this.job.content_type ? [['content-type', this.job.content_type]] : [],
-                offset, nextOffset, data: base64(this.bytes.subarray(offset, nextOffset)), ...(this.job.error ? { error: this.job.error } : {}) });
+                offset, nextOffset, hasMore: nextOffset < this.length, data: base64(this.bytes.subarray(offset, nextOffset)), ...(this.job.error ? { error: this.job.error } : {}) });
         }
         return result({ ok: false, error: '请求方法无效' }, 405);
     }
@@ -175,6 +204,7 @@ export class ChatJob extends DurableObject {
             if (this.job.state !== 'running') { await response.body?.cancel(); return; }
             this.job.status = response.status;
             this.job.content_type = response.headers.get('content-type') || '';
+            const ended = response.ok && /^text\/event-stream\s*(?:;|$)/i.test(this.job.content_type) ? sseEndDetector() : null;
             const reader = response.body?.getReader();
             if (reader) {
                 try {
@@ -190,6 +220,10 @@ export class ChatJob extends DurableObject {
                         this.ensureCapacity(this.length + part.value.byteLength);
                         this.bytes.set(part.value, this.length);
                         this.length += part.value.byteLength;
+                        if (ended?.(this.bytes, this.length - part.value.byteLength, this.length)) {
+                            void reader.cancel().catch(() => {});
+                            break;
+                        }
                     }
                 } finally { reader.releaseLock(); }
             }

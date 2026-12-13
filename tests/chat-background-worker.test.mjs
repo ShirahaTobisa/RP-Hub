@@ -13,7 +13,7 @@ const workerFile = resolve('workers/chat-jobs/worker.js');
 const wrangler = process.env.RPH_WRANGLER || resolve('node_modules/wrangler/bin/wrangler.js');
 const token = randomBytes(32).toString('hex');
 const requests = new Map();
-let stoppedConnection = false, worker;
+let stoppedConnection = false, worker, sse, sseClosed = false;
 const mock = createServer((req, res) => {
     const id = req.url.slice(1);
     requests.set(id, (requests.get(id) || 0) + 1);
@@ -21,6 +21,18 @@ const mock = createServer((req, res) => {
     if (id === 'big') { res.writeHead(200); res.end(Buffer.alloc(200000, 120)); return; }
     if (id === 'redirect') { res.writeHead(302, { location: `http://127.0.0.1:${mock.address().port}/big` }); res.end(); return; }
     if (id === 'bad') { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":"bad request"}'); return; }
+    if (id === 'plain') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('data: [DONE]\n\nordinary text');
+        return;
+    }
+    if (id === 'sse') {
+        sse = res;
+        res.on('close', () => { sseClosed = true; });
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+        res.write('data: {"text":"data: [DONE]"}\n\n: data: [DONE]\n\ndata: first\ndata: [DONE]\n\nevent: other\ndata: [DONE]\n\ndata: [DO');
+        return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     let count = 0;
     const timer = setInterval(() => {
@@ -39,7 +51,7 @@ const base = `http://127.0.0.1:${port}`;
 let logs = '';
 
 async function startWorker() {
-    worker = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', join(directory, 'state'), '--config', join(directory, 'wrangler.toml')], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BROWSER: 'none', NO_COLOR: '1', WRANGLER_REGISTRY_PATH: join(directory, 'registry'), WRANGLER_LOG_PATH: join(directory, 'wrangler.log') } });
+    worker = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', join(directory, 'state'), '--config', join(directory, 'wrangler.toml')], { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BROWSER: 'none', NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false', WRANGLER_REGISTRY_PATH: join(directory, 'registry'), WRANGLER_LOG_PATH: join(directory, 'wrangler.log') } });
     worker.stdout.on('data', data => { logs += data; });
     worker.stderr.on('data', data => { logs += data; });
     for (let n = 0; n < 100; n++) {
@@ -84,11 +96,32 @@ try {
     assert.equal((await call('early', 'POST', '', options('early'))).state, 'stopped');
     assert.equal(requests.get('early'), undefined);
     await Promise.all([call('main', 'POST', '', options('main')), call('main', 'POST', '', options('main'))]);
+    // 重复请求的正文不应被解码。跨块转发时也要完整返回已有任务，避免后续请求丢失连接。
+    for (const length of [1, 65537, 1]) {
+        assert.equal((await call('main', 'POST', '', { ...options('main'), body: Buffer.alloc(length, 0xff) })).state, 'running');
+    }
+    assert.equal((await fetch(base + '/main', { method: 'POST', headers: { 'x-rph-chat-token': randomBytes(32).toString('hex') } })).status, 401);
     await call('stop', 'POST', '', options('stop'));
     try { await waitFor(() => requests.get('stop')); }
     catch (e) { throw new Error(`${e.message}: ${JSON.stringify(await call('stop'))}\n${logs}`); }
     await call('stop', 'POST', '/stop');
     await waitFor(() => stoppedConnection);
+    await call('sse', 'POST', '', options('sse'));
+    const readSseUntil = suffix => waitFor(async () => {
+        const job = await call('sse');
+        return Buffer.from(job.data, 'base64').toString().endsWith(suffix) && job;
+    });
+    assert.equal((await readSseUntil('[DO')).state, 'running');
+    sse.write('NE]\r');
+    assert.equal((await readSseUntil('[DONE]\r')).state, 'running');
+    // 不再轮询，也不让上游发 EOF。只靠 Worker 识别跨块空行并主动断开连接。
+    sse.write('\n\r\n');
+    await waitFor(() => sseClosed);
+    assert.equal((await call('sse')).state, 'done');
+    await call('plain', 'POST', '', options('plain'));
+    const plain = await waitFor(async () => { const item = await call('plain'); return item.state === 'done' && item; });
+    assert.equal(Buffer.from(plain.data, 'base64').toString(), 'data: [DONE]\n\nordinary text');
+    console.log('PASS workerd skips repeated bodies and recognizes only complete SSE end events across chunks without a polling page');
     await delay(32000);
     let snapshot = await call('main');
     assert.equal(snapshot.state, 'running');
@@ -100,10 +133,13 @@ try {
     assert.ok(chunks.length >= 30);
     assert.equal(actual.toString('utf8'), chunks.map((_, i) => `data: main-${i} 日本語\n\n`).join(''));
     assert.equal(requests.get('main'), 1);
+    assert.doesNotMatch(logs, /Can't read from request stream after response has been sent/);
     await call('big', 'POST', '', options('big'));
     const firstPage = await waitFor(async () => { const item = await call('big'); return item.state === 'done' && item; });
     assert.equal(firstPage.nextOffset, 128 * 1024);
+    assert.equal(firstPage.hasMore, true);
     const secondPage = await call('big', 'GET', `?offset=${firstPage.nextOffset}`);
+    assert.equal(secondPage.hasMore, false);
     assert.ok(Buffer.concat([Buffer.from(firstPage.data, 'base64'), Buffer.from(secondPage.data, 'base64')]).equals(Buffer.alloc(200000, 120)));
     await call('bad', 'POST', '', options('bad'));
     const bad = await waitFor(async () => { const item = await call('bad'); return item.state === 'done' && item; });
@@ -121,8 +157,10 @@ try {
     assert.equal(ahead.state, 'interrupted');
     assert.equal(ahead.nextOffset, seen.nextOffset);
     assert.equal(ahead.data, '');
-    assert.match(ahead.error, /保留页面收到的内容/);
+    assert.equal(ahead.hasMore, false);
+    assert.equal(ahead.error, '后台生成已中断，请重新生成');
     assert.equal(requests.get('ahead'), 1);
+    assert.equal((await call('sse')).state, 'done');
     const restoredBig = await call('big');
     const restoredTail = await call('big', 'GET', `?offset=${restoredBig.nextOffset}`);
     assert.ok(Buffer.concat([Buffer.from(restoredBig.data, 'base64'), Buffer.from(restoredTail.data, 'base64')]).equals(Buffer.alloc(200000, 120)));

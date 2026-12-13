@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 const { startHarness, initializeFixture, chromium, chrome, root, defaultUpstream } = await import(pathToFileURL(path.join(path.resolve(process.argv[2] || fileURLToPath(new URL('../../', import.meta.url))), 'tests/sync-195.helpers.mjs')));
 
 const output = path.join(root, 'evidence/self-modules');
+await fs.mkdir(output, { recursive: true });
 const withoutPlugins = process.argv.includes('--without-plugins');
 const modules = withoutPlugins ? [] : (await fs.readdir(root + '/DB/modules')).filter(file => file.endsWith('.js'));
 const harness = await startHarness({ upstream: defaultUpstream });

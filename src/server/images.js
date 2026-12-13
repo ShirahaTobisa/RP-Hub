@@ -295,7 +295,7 @@ async function readStreamChunk(reader, deadline, label) {
 // 生图服务出错时常常照样回 200，只是正文不是图：Nai2API 直链回一张写着原因的 SVG，别的服务回 JSON 或网页。把原因挖出来给用户看。
 async function describeNonImageReply(response, contentType) {
     let text = '';
-    try { text = new TextDecoder().decode(await readLimitedBody(response.body, 64 * 1024, '生图服务回复')); } catch (_) { /* 读不到正文就只报类型 */ }
+    try { text = new TextDecoder().decode(await readLimitedBody(response.body, 64 * 1024, '生图服务回复', 502, 0, IMAGE_FETCH_TIMEOUT_MS)); } catch (_) { /* 读不到正文就只报类型 */ }
     let reason = '';
     try {
         const data = JSON.parse(text);
@@ -352,26 +352,7 @@ async function readLimitedBody(body, maxBytes, label, emptyStatus = 400, expecte
     return bytes.subarray(0, total);
 }
 
-async function handleImageRender(request, env) {
-    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST' && request.method !== 'PUT') {
-        return error('Method not allowed.', 405);
-    }
-    if (request.url.length > IMAGE_MAX_REQUEST_URL_LENGTH) {
-        return error('生图请求参数过长', 414);
-    }
-    const url = new URL(request.url);
-    const clientToken = getImageClientToken(request, url);
-    const serverToken = normalizeImageParam(env?.IMAGE_GEN_TOKEN, 1000);
-    const token = clientToken || serverToken;
-    const params = buildImageParams(url, token);
-    const candidates = await buildImageLookupCandidates(params, token, request.method !== 'POST');
-    const primary = candidates[0];
-    if (!primary) return error('缺少有效的角色名称', 400);
-    // 从魔改版迁移来的图：记录里存着它在 R2 的准确位置，按参数找不到时就用它（只用于显示，不用于生成）。
-    const migrated = request.method === 'POST' ? null : parseImageObjectKey(url.searchParams.get('image_key'));
-    if (migrated) candidates.push({ params, key: migrated.key, deletedKey: createImageDeletedKey(migrated.characterName, migrated.checksum) });
-    const bucket = getBucket(env);
-
+async function readCachedImage(request, bucket, candidates) {
     // 墓碑和原图一起并行查，不再逐个等：有墓碑就回占位图（删掉的图不能再显示），否则按候选顺序取第一张存在的图。
     const [tombstones, objects] = await Promise.all([
         Promise.all(candidates.map((candidate) => bucket.get(candidate.deletedKey))),
@@ -393,7 +374,10 @@ async function handleImageRender(request, env) {
         const candidate = candidates[hitAt];
         const cached = objects[hitAt];
         const contentType = normalizeRasterContentType(cached.httpMetadata?.contentType);
-        if (!contentType) return error('图片格式不受支持', 415);
+        if (!contentType) {
+            await discardBody(cached);
+            return error('图片格式不受支持', 415);
+        }
         // 存好的图不会再变（重新生成会换 seed，地址就不同）：让浏览器留一份，每次显示前只带 ETag 问一句“变了没”，
         // 没变回 304 不传正文；删掉的图在上面已经回了占位图。
         const headers = {
@@ -412,6 +396,30 @@ async function handleImageRender(request, env) {
             ...headers
         });
     }
+    return null;
+}
+
+async function handleImageRender(request, env) {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST' && request.method !== 'PUT') {
+        return error('Method not allowed.', 405);
+    }
+    if (request.url.length > IMAGE_MAX_REQUEST_URL_LENGTH) {
+        return error('生图请求参数过长', 414);
+    }
+    const url = new URL(request.url);
+    const clientToken = getImageClientToken(request, url);
+    const serverToken = normalizeImageParam(env?.IMAGE_GEN_TOKEN, 1000);
+    const token = clientToken || serverToken;
+    const params = buildImageParams(url, token);
+    const candidates = await buildImageLookupCandidates(params, token, request.method !== 'POST');
+    const primary = candidates[0];
+    if (!primary) return error('缺少有效的角色名称', 400);
+    // 从魔改版迁移来的图：记录里存着它在 R2 的准确位置，按参数找不到时就用它（只用于显示，不用于生成）。
+    const migrated = request.method === 'POST' ? null : parseImageObjectKey(url.searchParams.get('image_key'));
+    if (migrated) candidates.push({ params, key: migrated.key, deletedKey: createImageDeletedKey(migrated.characterName, migrated.checksum) });
+    const bucket = getBucket(env);
+    const cached = await readCachedImage(request, bucket, candidates);
+    if (cached) return cached;
 
     if (request.method === 'PUT') return storeUploadedImage(request, env, bucket, primary);
     if (request.method !== 'POST') {
@@ -434,7 +442,58 @@ async function handleImageRender(request, env) {
     }
     assertImageTokenProvider(primary.params, token);
 
-    const upstreamResponse = await fetchImageWithTimeout(buildImageUpstreamUrl(primary.params, token, env));
+    // 不同页面可能由不同 Worker 处理。只有通过上面的校验，才可以登记任务或等另一页的结果。
+    // R2 只存随机任务号。接手时使用本次请求的密钥，不保存或转发上一位调用者的密钥和错误。
+    const jobKey = primary.key.replace(IMAGE_OBJECT_PREFIX, `${IMAGE_PREFIX}/_generating`);
+    const owner = crypto.randomUUID();
+    // 等响应头和读取正文各有一次超时，另留 30 秒写入。占用者中断时，用旧任务的 ETag 争取接手。
+    const expires = job => job.uploaded.getTime() + 2 * IMAGE_FETCH_TIMEOUT_MS + 30000;
+    let job = await bucket.put(jobKey, owner, { onlyIf: { etagDoesNotMatch: '*' } });
+    // 给取得任务后的复查、生成、存图和释放任务留出子请求额度。等待时逐步放慢，最长间隔 30 秒。
+    let waitBudget = 34;
+    for (let poll = 0; !job && waitBudget > 0; poll++) {
+        const active = await bucket.head(jobKey);
+        waitBudget--;
+        const remaining = active ? expires(active) - Date.now() : 0;
+        if (remaining <= 0) {
+            waitBudget -= 3;
+            const result = await readCachedImage(request, bucket, candidates);
+            if (result) return result;
+            job = await bucket.put(jobKey, owner, {
+                onlyIf: active ? { etagMatches: active.etag } : { etagDoesNotMatch: '*' }
+            });
+        } else {
+            // 对方可能在写好原图之后、释放任务之前中断。
+            if (poll % 6 === 1) {
+                waitBudget--;
+                if (await bucket.head(primary.key)) break;
+            }
+            await new Promise(resolve => setTimeout(resolve, Math.min(125 * 2 ** poll, 30000, remaining)));
+        }
+    }
+    if (!job) return await readCachedImage(request, bucket, candidates) || error('图片仍在生成，请稍后重试', 504);
+    try {
+        // 首次查缓存和取得任务之间，另一页可能已经写好图并释放了任务。
+        const result = await readCachedImage(request, bucket, candidates);
+        if (result) return result;
+        const upstreamUrl = buildImageUpstreamUrl(primary.params, token, env);
+        const generated = await fetchGeneratedImage(upstreamUrl);
+        if (generated instanceof Response) return generated;
+        if ((await bucket.head(jobKey))?.etag !== job.etag || Date.now() >= expires(job)) {
+            return await readCachedImage(request, bucket, candidates) || error('生图任务已过期，请重试', 504);
+        }
+        return await saveRenderedImage(request, bucket, primary, generated.imageBytes, generated.contentType, primary.params.provider);
+    } finally {
+        // 留出删除的时间，已到期或已由别的 Worker 接手时不能删它的任务。
+        try {
+            const current = await bucket.head(jobKey);
+            if (current?.etag === job.etag && Date.now() < expires(job) - 10000) await bucket.delete(jobKey);
+        } catch (_) { /* 释放失败时由后续请求按期限接手，保留本次生图的结果。 */ }
+    }
+}
+
+async function fetchGeneratedImage(upstreamUrl) {
+    const upstreamResponse = await fetchImageWithTimeout(upstreamUrl);
     if (!upstreamResponse.ok) {
         await discardBody(upstreamResponse);
         return error(`生图服务返回异常：HTTP ${upstreamResponse.status}`, upstreamResponse.status);
@@ -442,7 +501,10 @@ async function handleImageRender(request, env) {
     const contentType = (upstreamResponse.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
     if (!IMAGE_RASTER_CONTENT_TYPES.has(contentType)) return error(`生图服务未返回图片：${await describeNonImageReply(upstreamResponse, contentType)}`, 502);
     const contentLength = Number(upstreamResponse.headers.get('content-length') || 0);
-    if (contentLength > IMAGE_MAX_BYTES) return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
+    if (contentLength > IMAGE_MAX_BYTES) {
+        await discardBody(upstreamResponse);
+        return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
+    }
     const imageBytes = await readLimitedBody(
         upstreamResponse.body,
         IMAGE_MAX_BYTES,
@@ -451,15 +513,22 @@ async function handleImageRender(request, env) {
         contentLength,
         IMAGE_FETCH_TIMEOUT_MS
     );
-    await bucket.put(primary.key, imageBytes, {
+    return { imageBytes, contentType };
+}
+
+// 直链与插件共用同一张缓存图。先写入的版本保留，迟到的上传不能替换已经列入清理计划的图。
+async function saveRenderedImage(request, bucket, primary, imageBytes, contentType, provider) {
+    const written = !await bucket.head(primary.deletedKey) && await bucket.put(primary.key, imageBytes, {
+        onlyIf: { etagDoesNotMatch: '*' },
         httpMetadata: { contentType },
         customMetadata: {
             checksum: primary.checksum,
             characterName: primary.params.character_name,
-            provider: getImageProviderName(primary.params.provider, token),
+            provider,
             createdAt: String(Date.now())
         }
     });
+    if (!written) return await readCachedImage(request, bucket, [primary]) || error('图片已变化，请重试', 409);
     return imageResponse(imageBytes, contentType, {
         'content-length': String(imageBytes.byteLength),
         'x-rp-image-cache': 'MISS',
@@ -478,20 +547,7 @@ async function storeUploadedImage(request, env, bucket, primary) {
     if (contentLength > IMAGE_MAX_BYTES) return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
     const imageBytes = await readLimitedBody(request.body, IMAGE_MAX_BYTES, '图片', 413, contentLength, IMAGE_FETCH_TIMEOUT_MS);
     if (!imageBytes.byteLength) return error('图片为空', 400);
-    await bucket.put(primary.key, imageBytes, {
-        httpMetadata: { contentType },
-        customMetadata: {
-            checksum: primary.checksum,
-            characterName: primary.params.character_name,
-            provider: 'plugin',
-            createdAt: String(Date.now())
-        }
-    });
-    return imageResponse(imageBytes, contentType, {
-        'content-length': String(imageBytes.byteLength),
-        'x-rp-image-cache': 'MISS',
-        'x-rp-image-key': imageHeaderValue(primary.key)
-    });
+    return saveRenderedImage(request, bucket, primary, imageBytes, contentType, 'plugin');
 }
 
 async function readThumbnailBytes(request) {
@@ -515,7 +571,8 @@ async function putImageThumbnail(bucket, imageKey, bytes) {
     const parsed = parseImageObjectKey(imageKey);
     if (!parsed) throw new Error('图片路径无效');
     const thumbKey = createImageThumbKey(parsed.characterName, parsed.checksum);
-    await bucket.put(thumbKey, bytes, {
+    const written = await bucket.put(thumbKey, bytes, {
+        onlyIf: { etagDoesNotMatch: '*' },
         httpMetadata: { contentType: 'image/webp' },
         customMetadata: {
             imageKey,
@@ -524,6 +581,11 @@ async function putImageThumbnail(bucket, imageKey, bytes) {
             createdAt: String(Date.now())
         }
     });
+    // 上传可能在删除原图之前开始，在批量删除之后才写完。
+    if (await bucket.head(createImageDeletedKey(parsed.characterName, parsed.checksum))) {
+        if (written) await bucket.delete(thumbKey);
+        throw createHttpError('原图已删除，无法保存缩略图', 404);
+    }
     return thumbKey;
 }
 

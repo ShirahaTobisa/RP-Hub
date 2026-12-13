@@ -1403,7 +1403,7 @@
     // 服务器只认已经提交的数据，没提交前断掉的那次传上去的分片它不知道；这些分片在服务器上至少留 24 小时（清理只删 24 小时前上传、没人用的），
     // 所以 12 小时内传成功过的直接跳过。
     const UPLOADED_TRUST_MS = 12 * 60 * 60 * 1000;
-    async function sendStagedParts(indices) {
+    async function sendStagedParts(indices, repair = false) {
         const queue = [...indices];
         let done = 0;
         let failed = null;
@@ -1415,7 +1415,7 @@
                     if (!part) throw new Error('待上传的数据丢失，请重新上传。');
                     const id = `${part.checksum}.${part.encoding === 'gzip' ? 'gz' : 'bin'}`;
                     const uploadedAt = await syncStateStore('uploaded', 'readonly', (store) => store.get(id));
-                    if (!(uploadedAt > Date.now() - UPLOADED_TRUST_MS)) {
+                    if (repair || !(uploadedAt > Date.now() - UPLOADED_TRUST_MS)) {
                         await postUploadPart(part);
                         await syncStateStore('uploaded', 'readwrite', (store) => store.put(Date.now(), id));
                     }
@@ -1628,7 +1628,10 @@
         const selected = chunkManifest.slice(start, start + count);
         const response = await postSyncBinary(remote.snapshotFormat === FORK_SNAPSHOT_FORMAT
             ? { action: 'fork-packs', checksums: selected.map((chunk) => chunk.checksum) }
-            : { action: 'pull-json-part', version: Number(remote.version), start, count },
+            : { action: 'pull-json-part', version: Number(remote.version), start, count,
+                ...(remote.etag && remote.offsets ? { range: {
+                    etag: remote.etag, offset: remote.offsets[start], length: remote.offsets[start + count] - remote.offsets[start] - 1
+                } } : {}) },
         { ...options, timeoutMs: transferTimeout(selected.reduce((sum, chunk) => sum + chunk.length, 0)) });
         const gzip = Number(remote.schemaVersion) === GZIP_SCHEMA_VERSION;
         const storedLengths = gzip ? String(response.partLengths || '').split(',').map(Number) : selected.map((chunk) => chunk.length);
@@ -2642,7 +2645,7 @@
 
     async function exportForkSnapshot() {
         updateProgress(5, '正在读取云端数据…');
-        const { remote } = await postSync({ action: 'pull-manifest' });
+        const { remote, rootEtag } = await postSync({ action: 'pull-manifest', ranges: true });
         if (remote?.snapshotFormat !== SNAPSHOT_FORMAT || !isStreamSchema(remote.schemaVersion)) throw new Error('云端暂无测试版数据，请先上传。');
         const chunkManifest = await validateStreamSnapshotManifest(remote);
         const exporter = new ForkExportLines();
@@ -2702,7 +2705,7 @@
         let binary = '';
         for (let index = 0; index < bloom.length; index += 0x2000) binary += String.fromCharCode(...bloom.subarray(index, index + 0x2000));
         updateProgress(85, '正在完成转换…');
-        await postSync({ action: 'fork-export-commit', expectedChecksum: remote.checksum, checksum, pages, bloom: btoa(binary) },
+        await postSync({ action: 'fork-export-commit', expectedChecksum: remote.checksum, expectedRoot: rootEtag, checksum, pages, bloom: btoa(binary) },
             { retryCount: 0, timeoutMs: CONFIG.commitTimeoutMs });
     }
 
@@ -2750,7 +2753,7 @@
                     }
                 });
                 updateProgress(100, '正在核对云端数据…');
-                const confirmation = await postSync({ action: 'pull-manifest' });
+                const confirmation = await postSync({ action: 'status' });
                 const current = fork ? confirmation.fork : confirmation.remote;
                 if (!current
                     || Number(current.version) !== Number(remote.version)
@@ -3179,24 +3182,29 @@
 
     async function rollbackAppUpdate() {
         if (state.syncing) return;
-
-        const confirmed = await openInlineConfirm({
-            title: '回退上一版',
-            message: '程序将回退到上一版，云同步数据不受影响。',
-            confirmText: '回退',
-            variant: 'danger'
-        });
-        if (!confirmed) return;
-
         state.syncing = true;
         updateButtonState();
         openModal();
         setActionButtonsDisabled(true);
 
         try {
+            updateProgress(10, '正在读取可回退的版本…');
+            const { expectedSlot, targetSlot, targetTag, expectedEtag } = await postSync({ action: 'app-update-check', localOnly: true });
+            if (!targetSlot || typeof expectedSlot !== 'string') throw new Error('请刷新页面后再回退程序。');
+            const confirmed = await openInlineConfirm({
+                title: '回退上一版',
+                message: `程序将回退到 ${targetTag}，云同步数据不受影响。`,
+                confirmText: '回退',
+                variant: 'danger'
+            });
+            if (!confirmed) {
+                updateProgress(0, '已取消回退。');
+                setActionButtonsDisabled(false);
+                return;
+            }
             await flushAppState();
             updateProgress(20, '正在回退…');
-            const result = await postSync({ action: 'app-update-rollback' }, {
+            const result = await postSync({ action: 'app-update-rollback', expectedSlot, targetSlot, expectedEtag }, {
                 timeoutMs: 120_000,
                 retryCount: 1
             });
@@ -4183,7 +4191,7 @@
 
         try {
             updateProgress(0, '正在检查云端数据…');
-            const manifestResponse = await postSync({ action: 'pull-manifest' });
+            const manifestResponse = await postSync({ action: 'pull-manifest', ranges: true });
             const remote = manifestResponse.remote || manifestResponse.fork;
             if (!remote) {
                 updateProgress(100, '云端暂无数据。');
@@ -4266,94 +4274,98 @@
         };
 
         updateProgress(24, '正在检查云端数据…');
-        const remoteStatus = await postSync({ action: 'pull-manifest' });
-        if (remoteStatus?.remote?.snapshotFormat === SNAPSHOT_FORMAT
-            && Number(remoteStatus.remote.schemaVersion) === SNAPSHOT_SCHEMA_VERSION
-            && remoteStatus.remote.checksum === snapshot.checksum) {
-            await finishPlan();
-            return '云端数据已是最新，无需上传。';
-        }
-        // 云端还是魔改版的数据：这台设备不一定是最新的，先问一句（魔改版的根清单会另存，不会丢）。
-        if (remoteStatus?.fork && !await openInlineConfirm({
-            title: '替换云端数据',
-            message: `云端是魔改版 ${new Date(remoteStatus.fork.updatedAt).toLocaleString('zh-CN')} 同步的数据，上传后会被本机数据替换；本机数据不是最新时请先下载。`,
-            confirmText: '上传'
-        })) {
-            return '已取消上传。';
-        }
-
-        updateProgress(30, '正在准备上传…');
-        await syncStateStore('parts', 'readwrite', (store) => store.clear());
+        const readStatus = () => postSync({ action: 'status', verifyChecksum: snapshot.checksum });
+        let observed = await readStatus();
         const staged = new Set();
-        for (let conflictAttempt = 0; conflictAttempt < 4; conflictAttempt += 1) {
-            const uploadSession = await postSync({
-                action: 'upload-create',
-                checksum: snapshot.checksum,
-                snapshotFormat: snapshot.snapshotFormat,
-                schemaVersion: snapshot.schemaVersion,
-                chunkerProfile: snapshot.chunkerProfile,
-                recordCount: snapshot.recordCount,
-                chunkSize: CONFIG.chunkSize,
-                chunkCount: snapshot.chunkManifest.length,
-                totalBytes: snapshot.totalBytes,
-                chunkManifest: snapshot.chunkManifest
-            });
-            if (uploadSession.alreadyUpToDate) {
+        const send = async (indices, repair = false) => {
+            if (!Array.isArray(indices) || new Set(indices).size !== indices.length
+                || indices.some(index => !Number.isInteger(index) || index < 0 || index >= snapshot.chunkManifest.length)) {
+                throw new Error('服务器返回的数据格式不正确。');
+            }
+            const toStage = indices.filter(index => !staged.has(index));
+            if (toStage.length) {
+                updateProgress(36, repair ? '正在补齐云端缺失的分片…' : '正在准备上传…');
+                await stageMissingChunks(plan, toStage);
+                toStage.forEach(index => staged.add(index));
+            }
+            if (indices.length) enterBackgroundUpload();
+            await sendStagedParts(indices, repair);
+        };
+        const metadata = {
+            checksum: snapshot.checksum, snapshotFormat: snapshot.snapshotFormat, schemaVersion: snapshot.schemaVersion,
+            chunkerProfile: snapshot.chunkerProfile, recordCount: snapshot.recordCount, chunkSize: CONFIG.chunkSize,
+            chunkCount: snapshot.chunkManifest.length, totalBytes: snapshot.totalBytes, chunkManifest: snapshot.chunkManifest
+        };
+
+        for (let attempt = 0; ; attempt++) {
+            const same = observed.remote?.snapshotFormat === SNAPSHOT_FORMAT
+                && Number(observed.remote.schemaVersion) === SNAPSHOT_SCHEMA_VERSION
+                && observed.remote.checksum === snapshot.checksum;
+            if (same && !observed.repair?.length) {
                 await finishPlan();
                 return '云端数据已是最新，无需上传。';
             }
-            const missingIndices = Array.isArray(uploadSession.missingIndices)
-                ? uploadSession.missingIndices
-                : snapshot.chunkManifest.map((chunk) => chunk.index);
-            if (new Set(missingIndices).size !== missingIndices.length
-                || missingIndices.some((index) => !Number.isInteger(index)
-                    || index < 0
-                    || index >= snapshot.chunkManifest.length)) {
-                throw new Error('服务器返回的数据格式不正确。');
+            // 仅在用户看到并确认新的云端数据后，才允许同一份本地快照换用新的提交基准。
+            if (observed.fork || (attempt && !same)) {
+                if (state.background) {
+                    openModal();
+                    leaveBackgroundUpload(false);
+                }
+                const fork = observed.fork;
+                const accepted = await openInlineConfirm({
+                    title: fork ? '替换云端数据' : '其他设备已更新云端数据',
+                    message: fork
+                        ? `云端是魔改版 ${new Date(fork.updatedAt).toLocaleString('zh-CN')} 同步的数据，上传后会被本机数据替换；本机数据不是最新时请先下载。`
+                        : '继续会用本次上传的快照覆盖云端的新内容。要保留云端内容，请取消并先下载。',
+                    confirmText: fork ? '上传' : '覆盖云端', variant: 'danger'
+                });
+                if (!accepted) return '已取消上传。';
             }
-            const toStage = missingIndices.filter((index) => !staged.has(index));
-            if (toStage.length) {
-                updateProgress(36, '正在准备上传…');
-                await stageMissingChunks(plan, toStage);
-                toStage.forEach((index) => staged.add(index));
-            }
-            // 要传的都在本机暂存里了：之后不挡页面，可以关掉同步面板接着玩
-            if (missingIndices.length) enterBackgroundUpload();
-            await sendStagedParts(missingIndices);
-            updateProgress(92, '正在完成上传…');
+
+            if (!attempt) await syncStateStore('parts', 'readwrite', store => store.clear());
+            const expectedRoot = observed.rootEtag;
             try {
-                const commitResponse = await postSync({
-                    action: 'upload-complete',
-                    checksum: snapshot.checksum,
-                    snapshotFormat: snapshot.snapshotFormat,
-                    schemaVersion: snapshot.schemaVersion,
-                    chunkerProfile: snapshot.chunkerProfile,
-                    recordCount: snapshot.recordCount,
-                    chunkSize: CONFIG.chunkSize,
-                    chunkCount: snapshot.chunkManifest.length,
-                    totalBytes: snapshot.totalBytes,
-                    chunkManifest: snapshot.chunkManifest,
-                    expectedVersion: uploadSession.previousVersion
-                }, { retryCount: 1, timeoutMs: CONFIG.commitTimeoutMs });
-                const confirmation = await postSync({ action: 'pull-manifest' });
-                if (!confirmation.remote
-                    || confirmation.remote.checksum !== snapshot.checksum
-                    || Number(confirmation.remote.version) !== Number(commitResponse.version)
-                    || confirmation.remote.snapshotFormat !== SNAPSHOT_FORMAT
-                    || Number(confirmation.remote.schemaVersion) !== SNAPSHOT_SCHEMA_VERSION) {
+                const uploadSession = await postSync({ action: 'upload-create', ...metadata, expectedRoot });
+                if (uploadSession.alreadyUpToDate) {
+                    await finishPlan();
+                    return '云端数据已是最新，无需上传。';
+                }
+                if (uploadSession.previousVersion !== Number(observed.remote?.version || 0)) {
+                    throw Object.assign(new Error('云端数据已更新。'), { status: 409 });
+                }
+                await send(uploadSession.missingIndices ?? snapshot.chunkManifest.map(chunk => chunk.index), uploadSession.repair);
+                const commit = () => postSync({
+                    action: 'upload-complete', ...metadata, expectedRoot, expectedVersion: uploadSession.previousVersion
+                }, { retryCount: 2, timeoutMs: CONFIG.commitTimeoutMs });
+                updateProgress(92, '正在完成上传…');
+                let committed;
+                try {
+                    committed = await commit();
+                } catch (error) {
+                    if (error.response?.code !== 'RP_SYNC_MISSING') throw error;
+                    // 上传中断后，本机的成功记录可能已失效。这些块必须绕过 12 小时缓存。
+                    await send(error.response.missingIndices, true);
+                    committed = await commit();
+                }
+                const { remote } = await postSync({ action: 'status' });
+                if (!remote || remote.checksum !== snapshot.checksum || Number(remote.version) !== Number(committed.version)
+                    || remote.snapshotFormat !== SNAPSHOT_FORMAT || Number(remote.schemaVersion) !== SNAPSHOT_SCHEMA_VERSION) {
                     throw new Error('上传结果校验失败，请重新上传。');
                 }
             } catch (error) {
-                if (Number(error?.status) !== 409 || conflictAttempt >= 3) throw error;
-                await wait(CONFIG.retryDelayMs);
+                if (error.status !== 409 || attempt >= 2 || error.response?.code === 'RP_SYNC_MISSING') throw error;
+                const latest = await readStatus();
+                if (latest.rootEtag === observed.rootEtag
+                    && latest.remote?.checksum === observed.remote?.checksum && latest.remote?.version === observed.remote?.version
+                    && latest.fork?.checksum === observed.fork?.checksum) throw error;
+                observed = latest;
                 continue;
             }
-            await syncStateStore('uploaded', 'readwrite', (store) => store.clear()).catch(() => {}); // 都提交了，不用再记
+            await syncStateStore('uploaded', 'readwrite', store => store.clear()).catch(() => {});
             await finishPlan();
             const rebuilt = plan.rebuilt.reduce((sum, region) => sum + region.end - region.start + 1, 0);
             return plan.fast ? `快速上传成功：更新了 ${rebuilt} 个数据块，共 ${snapshot.chunkManifest.length} 个。` : '上传成功。';
         }
-        throw new Error('云端数据正被其他设备更新，请稍后重试。');
     }
 
     // mode：fast 只重做改过的数据（没有上次的记录时自动完整扫描），full 全部重新扫描。

@@ -201,6 +201,9 @@ try {
         chat.appendChild(fixture);
     });
     await page.waitForFunction(() => document.querySelector('#white-card').style.getPropertyPriority('background-color') === 'important' && document.querySelector('#card-frame')?.contentDocument?.body?.style.getPropertyPriority('background-color') === 'important');
+    // 内联样式会先变，等浏览器完成主题过渡后再核对最终颜色。
+    await page.waitForFunction(() => ['#white-card', '#gradient-card'].every(selector =>
+        getComputedStyle(document.querySelector(selector)).backgroundColor === 'rgb(37, 40, 49)'));
     assert.equal(await page.locator('#white-card').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(37, 40, 49)');
     assert.equal(await page.locator('#dark-card').evaluate(n => getComputedStyle(n).backgroundColor), 'rgb(20, 20, 20)');
     assert.equal(await page.locator('#dark-chip').evaluate(n => [n.style.backgroundColor, n.style.color].join('|')), 'white|black');

@@ -34,7 +34,8 @@ assert.doesNotMatch(source, /manualSave\(\)/);
 assert.match(source, /RPHubCharStore\.assertPushAllowed\(\)/);
 assert.match(source, /读取本地数据库 \$\{dbName\} 失败。/);
 assert.doesNotMatch(source, /console\.warn\('\[RP Sync\] Failed to read IndexedDB:/);
-assert.match(source, /conflictAttempt < 4/);
+assert.match(source, /const expectedRoot = observed\.rootEtag/);
+assert.match(source, /if \(!accepted\) return '已取消上传。'/);
 assert.match(source, /expectedVersion: uploadSession\.previousVersion/);
 assert.doesNotMatch(source, /status === 409 \|\| status === 429/);
 assert.match(source, /action: 'app-update-check'/);
@@ -87,7 +88,8 @@ const restoreBody = source.slice(
 );
 assert.ok(restoreBody.indexOf('new StreamSnapshotValidator') < restoreBody.indexOf('onRestoreStart()'),
     'v4 restore writes can start before the first validation pass');
-assert.ok(restoreBody.indexOf("postSync({ action: 'pull-manifest' })") < restoreBody.indexOf('onRestoreStart()'),
+assert.ok(restoreBody.includes("postSync({ action: 'status' })")
+    && restoreBody.indexOf("postSync({ action: 'status' })") < restoreBody.indexOf('onRestoreStart()'),
     'v4 restore starts before manifest re-confirmation');
 
 console.log('bootstrap sync focused assertions passed');
