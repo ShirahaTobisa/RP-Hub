@@ -15,7 +15,7 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     outboundService: async request => {
         const url = new URL(request.url);
         sent.push({ url: request.url, body: request.method === 'POST' ? await request.json() : null });
-        assert.ok(['https://mirror.test', 'https://rphforum.zeabur.app'].includes(url.origin), 'all external requests stay in this local fixture');
+        assert.ok(['https://mirror.test', 'https://rphforum.sta1n.cn'].includes(url.origin), 'all external requests stay in this local fixture');
         if (redirect) return new Response(null, { status: 307, headers: { location: 'https://redirect-target.test/' } });
         return Response.json(url.origin === 'https://mirror.test' ? { ok: true, id: 'fixture-report' } : []);
     }

@@ -250,6 +250,134 @@ async function testScaledLargeRecordGuard() {
         'large record was not persisted after logging');
 }
 
+async function snapshotDatabase() {
+    const keys = await readAllKeys();
+    return JSON.stringify(await Promise.all(keys.map(async (key) => [key, await readRecord(key)])));
+}
+
+async function testRestoreMark() {
+    await deleteDatabase();
+    const cards = [{ uuid: 'mark-a', name: 'A' }, { uuid: 'mark-b', name: 'B' }];
+    await seedRecords([
+        ['rp_hub_characters', 'rph-restored'],
+        ['rp_hub_character_index', { order: cards.map((card) => card.uuid) }],
+        ...cards.map((card) => [`rp_hub_character_${card.uuid}`, card])
+    ]);
+    const loaded = await window.RPHubCharStore.loadAll();
+    assert(loaded.map((card) => card.name).join(',') === 'A,B', 'restore mark beside the index blocked or changed loading');
+    const summary = await window.RPHubCharStore.saveAll(loaded);
+    assert(summary.writtenKeys.length === 0, 'unchanged cards were rewritten while clearing the restore mark');
+    assert(await readRecord('rp_hub_characters') === undefined, 'saveAll left the restore mark behind');
+    assert((await readRecord('rp_hub_character_index')).order.join(',') === 'mark-a,mark-b',
+        'clearing the restore mark changed the index');
+
+    await deleteDatabase();
+    await seedRecords([['rp_hub_characters', 'rph-restored']]);
+    assert(await window.RPHubCharStore.loadAll() === null, 'a lone restore mark was not treated as no characters');
+}
+
+// 模拟官方 createRestore()：stage 先记下，commit 把收到的「整表」和暂存的东西一笔写进去。
+function fakeRestore(commitError) {
+    const staged = [];
+    const received = [];
+    return {
+        staged,
+        received,
+        stage: async (name, id, value) => { staged.push([`rp_hub_${name}_${id}`, value]); },
+        commit: async (value) => {
+            received.push(value);
+            if (commitError) throw commitError;
+            await seedRecords([['rp_hub_characters', value], ...staged]);
+        }
+    };
+}
+
+async function testCommitRestored() {
+    await deleteDatabase();
+    await seedRecords([
+        ['rp_hub_character_index', { order: ['restore-same', 'restore-kept'] }],
+        ['rp_hub_character_restore-same', { uuid: 'restore-same', name: 'untouched' }],
+        ['rp_hub_character_restore-kept', { uuid: 'restore-kept', name: 'local version' }]
+    ]);
+    const local = await window.RPHubCharStore.loadAll();
+    const list = [local[0], { uuid: 'restore-kept', name: 'backup version' }, { uuid: 'restore-new', name: 'from backup' }];
+    const restore = fakeRestore();
+    await window.RPHubCharStore.commitRestored(list, restore);
+    assert(restore.received.length === 1 && restore.received[0] === 'rph-restored', 'commit did not receive the restore mark');
+    assert(restore.staged.map(([key]) => key).join(',') === 'rp_hub_character_restore-kept,rp_hub_character_restore-new,rp_hub_character_index',
+        'restore should stage only the changed cards and the index');
+    assert((await readRecord('rp_hub_character_index')).order.join(',') === 'restore-same,restore-kept,restore-new',
+        'restored index order differs from the list');
+    for (const card of list) {
+        assert((await readRecord(`rp_hub_character_${card.uuid}`))?.name === card.name, `restored card ${card.uuid} is wrong`);
+    }
+    // 提交后分卡存储记得刚写的内容：再存同一份不重写任何卡，只把记号删掉。
+    const summary = await window.RPHubCharStore.saveAll(list);
+    assert(summary.writtenKeys.length === 0 && !summary.indexWritten, 'cards were rewritten after a committed restore');
+    assert(await readRecord('rp_hub_characters') === undefined, 'the save after a restore left the mark behind');
+
+    const before = await snapshotDatabase();
+    const duplicate = fakeRestore();
+    let duplicateError = null;
+    try {
+        await window.RPHubCharStore.commitRestored([
+            { uuid: 'restore-dup', name: 'one' },
+            { uuid: 'restore-dup', name: 'two' }
+        ], duplicate);
+    } catch (error) {
+        duplicateError = error;
+    }
+    assert(duplicateError && /UUID 重复/.test(duplicateError.message), 'duplicate UUID restore was not rejected');
+    assert(duplicate.staged.length === 0 && duplicate.received.length === 0, 'duplicate UUID restore still staged or committed');
+    assert(await snapshotDatabase() === before, 'rejected restore changed the database');
+
+    const commitFailure = new Error('simulated commit failure');
+    const other = { uuid: 'restore-other', name: 'never saved' };
+    let thrown = null;
+    try {
+        await window.RPHubCharStore.commitRestored([...list, other], fakeRestore(commitFailure));
+    } catch (error) {
+        thrown = error;
+    }
+    assert(thrown === commitFailure, 'commit failure was not rethrown unchanged');
+    assert(await snapshotDatabase() === before, 'failed commit changed the characters');
+
+    // 上一次没提交成的卡不能被当成已经存过。
+    const retry = fakeRestore();
+    await window.RPHubCharStore.commitRestored([...list, other], retry);
+    assert(retry.staged.map(([key]) => key).join(',') === 'rp_hub_character_restore-other,rp_hub_character_index',
+        'a card from a failed restore was treated as already saved');
+    assert((await readRecord('rp_hub_character_restore-other'))?.name === other.name, 'retried restore did not write the card');
+}
+
+// 官方 2.0.4～2.0.6 恢复备份存角色卡时带 force：存成以后，页面里的旧角色卡不再收。
+// 要排在最后跑：存成之后这个页面里的普通保存都不再写。
+async function testRestoreSaveStopsPageSaves() {
+    await deleteDatabase();
+    const fromBackup = [{ uuid: 'force-a', name: 'from backup' }, { uuid: 'force-b', name: 'added by backup' }];
+    const pageList = [{ uuid: 'force-a', name: 'page copy' }];
+    await window.RPHubCharStore.saveAll([{ uuid: 'force-a', name: 'local' }]);
+
+    // 没存成的那次不算，页面的保存照常收。
+    let failure = null;
+    try {
+        await window.RPHubCharStore.saveAll([fromBackup[0], fromBackup[0]], { force: true });
+    } catch (error) {
+        failure = error;
+    }
+    assert(failure && /UUID 重复/.test(failure.message), 'duplicate UUID restore save was not rejected');
+    await window.RPHubCharStore.saveAll(pageList);
+    assert((await readRecord('rp_hub_character_force-a'))?.name === 'page copy', 'a failed restore save stopped later page saves');
+
+    // 恢复那次还没写完，页面的保存就跟着来了：一样不收。
+    const restoreSave = window.RPHubCharStore.saveAll(fromBackup, { force: true });
+    const pageSave = window.RPHubCharStore.saveAll(pageList);
+    await restoreSave;
+    assert(await pageSave === undefined, 'a page save after the restore save was not dropped');
+    assert((await readRecord('rp_hub_character_index')).order.join(',') === 'force-a,force-b', 'a page save removed a restored card');
+    assert((await readRecord('rp_hub_character_force-a'))?.name === 'from backup', 'a page save overwrote a restored card');
+}
+
 async function runStorageTests() {
     await deleteDatabase();
     const legacyCards = [
@@ -340,43 +468,20 @@ async function runStorageTests() {
     await testMigrationRollbackAfterQueuedPut();
     await testPullRestoreMutationDeferral();
     await testAvatarSaveMemory();
+    await testRestoreMark();
+    await testCommitRestored();
+    await testRestoreSaveStopsPageSaves();
 }
 
 async function run() {
     const mode = new URLSearchParams(location.search).get('mode') || 'main';
-    if (mode === 'unpatched') {
-        let rejected = false;
-        try {
-            await window.RPHubCharStore.assertPushAllowed();
-        } catch (error) {
-            rejected = /上传已被阻止/.test(error.message);
-        }
-        assert(rejected, 'unpatched app.js did not block push');
-        assert(window.__charStoreAlerts.length === 1, 'unpatched app.js did not show one visible warning');
-        finish('pass', 'runtime self-check blocked push');
-        return;
-    }
-
-    if (mode === 'fetch-failure') {
-        await window.RPHubCharStore.assertPushAllowed();
-        const audit = window.RPHubCharStore.getPatchAuditStatus();
-        assert(audit.status === 'skipped', 'app.js fetch failure did not produce a skipped audit');
-        assert(audit.reason === '', 'skipped audit exposed a blocking reason');
-        assert(window.__charStoreAlerts.length === 0, 'app.js fetch failure showed an alert');
-        assert(window.__charStoreConsoleErrors.length === 0, 'app.js fetch failure logged an error');
-        finish('pass', 'runtime self-check fetch failure stayed silent and allowed push');
-        return;
-    }
-
-    await window.RPHubCharStore.assertPushAllowed();
-    assert(window.RPHubCharStore.getPatchAuditStatus().status === 'ok', 'patched app.js audit did not pass');
     if (mode === 'large-record') {
         await testScaledLargeRecordGuard();
         finish('pass', 'scaled 100MiB guard logged key/size and still persisted the card');
         return;
     }
     await runStorageTests();
-    finish('pass', 'migration, incremental save, deletion isolation, queued-put rollback, pull deferral, and avatar save memory');
+    finish('pass', 'migration, incremental save, deletion isolation, queued-put rollback, pull deferral, avatar save memory, and restore commit');
 }
 
 try {

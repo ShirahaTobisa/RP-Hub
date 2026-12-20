@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { RP_HUB_APP_PATCH_REVISION } from '../DB/app-patches.mjs';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(TEST_DIR, '..');
@@ -507,6 +508,48 @@ async function testEnvOffUsesLegacyPath() {
     assert(fixture.calls.every((url) => !url.startsWith(DEFAULT_MIRROR_BASE)));
 }
 
+// 官方 2.0.7 起聊天分块存：正在用 2.0.7 及以后时，装更早的版本、回退到更早的版本都要拦下；更早版本之间照常。
+async function testDowngradeAcross207Blocked() {
+    const fakeVersion = (tag) => ({ entry: { tag, commit: tag.replace(/\D/g, '').padEnd(40, '0'), files: [] }, blobs: new Map() });
+    const mirror = await startMirror([fakeVersion('2.0.7'), fakeVersion('2.0.6'), fakeVersion('2.0.5')]);
+    const worker = await loadWorker();
+    const env = { APP_UPDATE_MIRROR_BASE: mirror.baseUrl };
+    const seeded = async (currentTag, previousTag) => {
+        const bucket = new FakeR2();
+        const version = (tag, slot) => ({ upstreamTag: tag, upstreamSha: tag, patchRevision: RP_HUB_APP_PATCH_REVISION, slot });
+        await bucket.put(APP_UPDATE_MANIFEST_KEY, JSON.stringify({
+            current: version(currentTag, 'versions/current'),
+            previous: version(previousTag, 'versions/previous')
+        }));
+        return bucket;
+    };
+    try {
+        const blockedRollback = await seeded('2.0.7', '2.0.6');
+        const before = blockedRollback.text(APP_UPDATE_MANIFEST_KEY);
+        const rollback = await callApi(worker, blockedRollback, { action: 'app-update-rollback' }, env);
+        assert.equal(rollback.response.status, 409);
+        assert.equal(rollback.payload.code, 'RP_HUB_APP_DOWNGRADE_BLOCKED');
+        assert.match(rollback.payload.error, /不能换回/);
+        assert.equal(blockedRollback.text(APP_UPDATE_MANIFEST_KEY), before, 'a blocked rollback must not switch versions');
+
+        const allowedRollback = await seeded('2.0.6', '2.0.5');
+        const rolledBack = await callApi(worker, allowedRollback, { action: 'app-update-rollback' }, env);
+        assert.equal(rolledBack.response.status, 200, rolledBack.payload.error);
+        assert.equal(allowedRollback.json(APP_UPDATE_MANIFEST_KEY).current.upstreamTag, '2.0.5');
+
+        const blockedApply = await callApi(worker, await seeded('2.0.7', '2.0.6'), { action: 'app-update-apply', target: '2.0.6' }, env);
+        assert.equal(blockedApply.response.status, 409);
+        assert.equal(blockedApply.payload.code, 'RP_HUB_APP_DOWNGRADE_BLOCKED');
+        assert.match(blockedApply.payload.error, /不能换回/);
+
+        // 2.0.6 换 2.0.5 不拦：走到下载文件那步，才因为假版本没有文件停下。
+        const allowedApply = await callApi(worker, await seeded('2.0.6', '2.0.5'), { action: 'app-update-apply', target: '2.0.5' }, env);
+        assert.equal(allowedApply.payload.code, 'RP_HUB_APP_FILE_LIST_FAILED', allowedApply.payload.error);
+    } finally {
+        await mirror.close();
+    }
+}
+
 const [version180, version181] = await Promise.all([
     buildMirrorVersion('1.8.0', '1.8.0'),
     buildMirrorVersion(UPSTREAM_181_COMMIT, '1.8.1')
@@ -518,5 +561,6 @@ await testChecksumMismatchFailsClosed(version181);
 await testMissingRequiredFileFailsClosed(version181);
 await testUnreachableMirrorFailsClosed();
 await testEnvOffUsesLegacyPath();
+await testDowngradeAcross207Blocked();
 
-console.log('app-update-mirror.test.mjs: mirror cycle, fail-closed cases, and env=off legacy path passed');
+console.log('app-update-mirror.test.mjs: mirror cycle, fail-closed cases, env=off legacy path, and 2.0.7 downgrade block passed');

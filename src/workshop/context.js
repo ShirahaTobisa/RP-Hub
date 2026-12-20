@@ -29,10 +29,10 @@
 
     /* @shared/database */
 
+    /* @shared/app-value */
+
     async function appDbGet(key) {
-        const db = await openAppDatabase();
-        const request = await withStore(db, DB_STORE, 'readonly', store => store.get(String(key)));
-        return request.result;
+        return readAppValue(await openAppDatabase(), String(key));
     }
 
     async function appDbKeys(prefix) {

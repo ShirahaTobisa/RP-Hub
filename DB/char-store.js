@@ -22,14 +22,13 @@
     const INDEX_KEY = 'rp_hub_character_index';
     const CHARACTER_KEY_PREFIX = 'rp_hub_character_';
     const LARGE_RECORD_LENGTH = 100 * 1024 * 1024;
-    const APP_JS_URL = '/assets/js/app.js';
-    const UNPATCHED_CHARACTER_SAVE = /setStoredValue\(\s*['"]characters['"]\s*,/;
+    // 官方 2.0.7 的「恢复备份」提交时一定会往旧键写一份角色卡整表。整表太大会撑爆手机浏览器，
+    // 所以只让它写这个记号，角色卡照旧分卡保存；记号随下一次保存删掉。
+    const RESTORE_MARK = 'rph-restored';
 
     const hashCache = new Map();
     let dbPromise = null;
     let mutationQueue = Promise.resolve();
-    let patchAudit = { status: 'pending', reason: '' };
-    let patchAuditPromise = null;
 
     function isPullRestoreInProgress() {
         return globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS === true;
@@ -248,7 +247,8 @@
     async function loadAll() {
         await mutationQueue;
         const db = await openDatabase();
-        const [indexValue, legacyValue] = await readValues(db, [INDEX_KEY, LEGACY_KEY]);
+        const [indexValue, legacy] = await readValues(db, [INDEX_KEY, LEGACY_KEY]);
+        const legacyValue = legacy === RESTORE_MARK ? undefined : legacy;
         if (indexValue !== undefined && legacyValue !== undefined) {
             throw new Error('检测到旧角色卡记录与分键索引同时存在，已停止加载以避免覆盖数据。');
         }
@@ -292,7 +292,8 @@
             // 同一事务按排入顺序完成读取；最后一个返回时再决定哪些卡需要写入。
             legacy.onsuccess = () => {
                 try {
-                    if (legacy.result !== undefined) throw new Error('旧角色卡记录仍存在，说明迁移尚未成功；已取消保存以保护原始数据。');
+                    if (legacy.result === RESTORE_MARK) store.delete(LEGACY_KEY);
+                    else if (legacy.result !== undefined) throw new Error('旧角色卡记录仍存在，说明迁移尚未成功；已取消保存以保护原始数据。');
                     const oldOrder = index.result === undefined ? [] : normalizeIndexOrder(index.result);
                     for (const item of prepared) {
                         const cached = hashCache.get(item.uuid);
@@ -318,66 +319,44 @@
         return summary;
     }
 
-    function saveAll(list) {
-        return enqueueMutation(() => saveAllNow(list));
+    // 官方 2.0.4～2.0.6 恢复云端备份存角色卡时带 force（只有那一处带；这几版页面存角色卡是直接调这里，不经过接管层）。
+    // 存完过 1.5 秒页面才刷新，这期间页面里的旧角色卡再存进来会把刚恢复的盖掉，所以从这次起不再收；这次没存成就照常收。
+    let restored = false;
+    function saveAll(list, { force } = {}) {
+        if (restored && !force) return Promise.resolve();
+        const saved = enqueueMutation(() => saveAllNow(list));
+        if (!force) return saved;
+        restored = true;
+        return saved.catch((error) => {
+            restored = false;
+            throw error;
+        });
     }
 
     async function waitForPendingMutations() {
         await mutationQueue;
     }
 
-    async function auditCurrentAppJs() {
-        try {
-            const response = await fetch(APP_JS_URL, {
-                cache: 'no-store',
-                credentials: 'same-origin'
-            });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const source = await response.text();
-            if (UNPATCHED_CHARACTER_SAVE.test(source)) {
-                const reason = '当前程序版本不兼容，上传已被阻止，请先更新程序。';
-                patchAudit = { status: 'blocked', reason };
-                console.error(`[RPHubCharStore] ${reason}`);
-                try {
-                    globalThis.alert?.(reason);
-                } catch (_) { }
-                return patchAudit;
+    // restore 是官方 createRestore() 的结果：暂存的东西在 commit 时和聊天同一笔事务搬到 rp_hub_<名>_<id>，失败整体回滚。
+    // 改过的卡和新顺序照这个暂存进去，正好落在分卡的键上；commit 自己要写的那份「整表」只给它记号。
+    function commitRestored(list, restore) {
+        return enqueueMutation(async () => {
+            const prepared = prepareCards(list);
+            for (const item of prepared) {
+                const cached = hashCache.get(item.uuid);
+                if (cached?.hash !== item.hash || cached.avatar !== item.avatar) await restore.stage('character', item.uuid, cloneCard(item));
             }
-            patchAudit = { status: 'ok', reason: '' };
-            return patchAudit;
-        } catch (_) {
-            patchAudit = { status: 'skipped', reason: '' };
-            return patchAudit;
-        }
-    }
-
-    function startPatchAudit() {
-        if (patchAuditPromise) return patchAuditPromise;
-        patchAuditPromise = new Promise((resolve) => {
-            const run = () => setTimeout(() => {
-                auditCurrentAppJs().then(resolve);
-            }, 0);
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', run, { once: true });
-            } else {
-                run();
-            }
+            await restore.stage('character', 'index', { order: prepared.map(item => item.uuid) });
+            await restore.commit(RESTORE_MARK);
+            rememberPrepared(prepared);
         });
-        return patchAuditPromise;
-    }
-
-    async function assertPushAllowed() {
-        await startPatchAudit();
-        if (patchAudit.status === 'blocked') throw new Error(patchAudit.reason);
-        return true;
     }
 
     globalThis.RPHubCharStore = Object.freeze({
         loadAll,
         saveAll,
         migrate,
-        waitForPendingMutations,
-        assertPushAllowed,
-        getPatchAuditStatus: () => ({ ...patchAudit })
+        commitRestored,
+        waitForPendingMutations
     });
 })();

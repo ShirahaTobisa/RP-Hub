@@ -1,5 +1,5 @@
 export const RP_HUB_APP_PATH = 'assets/js/app.js';
-export const RP_HUB_APP_PATCH_REVISION = 'r2-character-split-e2b-v6';
+export const RP_HUB_APP_PATCH_REVISION = 'r2-character-split-e2b-v7';
 
 export const APP_PATCH_MODES = Object.freeze({
     characterSave: Object.freeze({
@@ -642,10 +642,64 @@ export function verifyRpHubAppJs(code, replacements = {}) {
     return verifyRpHubAppJsInternal(code, replacements);
 }
 
+// 2.0.6 起的大头像缓存：切到小头像或无角色时，也要释放上一张图片。
+function releaseStaleAvatarCache(code, version) {
+    if (!code.includes('let avatarDisplayCache =')) return code;
+    const eol = code.includes('\r\n') ? '\r\n' : '\n';
+    return replaceOnce(code, /^([ \t]*)(if \(source\.length < 1e6 \|\| .+\)) return source;$/m,
+        (_match, indent, condition) => [
+            `${indent}${condition} {`,
+            `${indent}    if (avatarDisplayCache.url) URL.revokeObjectURL(avatarDisplayCache.url);`,
+            `${indent}    avatarDisplayCache = { source: '', url: '' };`,
+            `${indent}    return source;`,
+            `${indent}}`
+        ].join(eol), version, 'avatar-display-cache', 'avatar-display-cache');
+}
+
+// 上游 2.0.7 起存储层重写（批量写 setStoredValues、聊天只存改动的小块）：保存成不成官方自己就返回真假，
+// 整表读写角色卡的地方由页面里的存储对象接管（src/sync/config.js），不再改上游的保存代码，这里只插存盘用的桥。
+const RUNTIME_STORAGE_SIGNATURE = /\bsetStoredValues\b/;
+const BRIDGE_DEPENDENCIES = ['_initComplete', 'isConversationBusy', 'saveData', 'flushPendingChatHistorySave', 'saveChatHistoryNow'];
+// 存储对象只接管 getStoredValue、setStoredValue、setStoredValues 和恢复提交；上游换别的调用读写角色卡整表就要人工适配。
+const UNROUTED_CHARACTER_ACCESS = /\b(?!(?:get|set)StoredValue\b|setStoredValues\b)\w+\(\s*(?:['"]characters['"]|\{\s*characters\b)/g;
+
+function patchRuntimeStorageAppJs(source, version) {
+    const eol = source.includes('\r\n') ? '\r\n' : '\n';
+    let persistenceBridge = 0;
+    const bridged = source.replace(createPattern(APP_PATCH_MODES.persistenceBridge.modernAnchor), (anchorLine, indent) => {
+        persistenceBridge += 1;
+        return `${buildPersistenceBridge(indent, eol)}${eol}${eol}${anchorLine}`;
+    });
+    const saveSection = sectionBetween(source, '        const saveData = async', '        const saveConversationMutationNow', version, 'saveData').text;
+    const detected = {
+        persistenceBridge,
+        existingFlushBridgeMarker: countExistingPatchMarkers(source).flushBridge,
+        // 桥里用到的名字、桥依赖的「保存返回真假」，上游改掉任何一个都要人工适配
+        missingBridgeDependencies: BRIDGE_DEPENDENCIES.filter((name) => !new RegExp(`\\b(?:const|let) ${name}\\b`).test(source)),
+        nativeSaveResult: saveSection.includes('return true;') && saveSection.includes('return false;') ? 1 : 0,
+        unroutedCharacterAccess: countMatches(source, UNROUTED_CHARACTER_ACCESS)
+    };
+    if (persistenceBridge !== 1 || detected.existingFlushBridgeMarker !== 0 || detected.unroutedCharacterAccess !== 0
+        || detected.missingBridgeDependencies.length > 0 || detected.nativeSaveResult !== 1) {
+        rejectPatch(version, 'pattern-match', { detected });
+    }
+    return {
+        code: releaseStaleAvatarCache(bridged, version),
+        report: {
+            revision: RP_HUB_APP_PATCH_REVISION,
+            storageExternalized: true,
+            characterRouting: 'runtime',
+            detected,
+            replacements: { characterSave: 0, characterLoad: 0, persistenceBridge }
+        }
+    };
+}
+
 export function patchRpHubAppJs(source, options = {}) {
     if (typeof source !== 'string') {
         rejectPatch(options.version, 'input', { reason: 'app.js 内容不是字符串。' });
     }
+    if (RUNTIME_STORAGE_SIGNATURE.test(source)) return patchRuntimeStorageAppJs(source, options.version);
 
     const bridgePattern = createPattern(APP_PATCH_MODES.persistenceBridge);
 
@@ -690,18 +744,7 @@ export function patchRpHubAppJs(source, options = {}) {
         rejectPatch(options.version, 'pattern-match', { detected });
     }
 
-    // 2.0.6 的大头像缓存：切到小头像或无角色时，也要释放上一张图片。
-    if (code.includes('let avatarDisplayCache =')) {
-        const eol = code.includes('\r\n') ? '\r\n' : '\n';
-        code = replaceOnce(code, /^([ \t]*)(if \(source\.length < 1e6 \|\| .+\)) return source;$/m,
-            (_match, indent, condition) => [
-                `${indent}${condition} {`,
-                `${indent}    if (avatarDisplayCache.url) URL.revokeObjectURL(avatarDisplayCache.url);`,
-                `${indent}    avatarDisplayCache = { source: '', url: '' };`,
-                `${indent}    return source;`,
-                `${indent}}`
-            ].join(eol), options.version, 'avatar-display-cache', 'avatar-display-cache');
-    }
+    code = releaseStaleAvatarCache(code, options.version);
     const pullRestoreWriteGates = applyPullRestoreWriteGates(code, options.version);
     const hardened = hardenPersistenceReturnSemantics(code, options.version, pullRestoreWriteGates.edits);
     code = hardened.code;
@@ -746,26 +789,33 @@ export function patchRpHubCloudBackupJs(source, options = {}) {
     if (typeof source !== 'string') {
         rejectPatch(options.version, 'input', { reason: 'cloud-backup.js 内容不是字符串。' });
     }
+    // 2.0.7 起恢复备份走 createRestore，角色卡读写由页面里的存储对象接管，这里只改服务地址的 meta 名。
+    const runtimeRouted = source.includes('createRestore');
     let characterLoad = 0;
     let characterSave = 0;
-    let code = source.replace(CLOUD_BACKUP_CHARACTER_LOAD, () => {
-        characterLoad += 1;
-        return 'await window.RPHubCharStore.loadAll()';
-    });
-    code = code.replace(createPattern(APP_PATCH_MODES.characterSave), (_match, expression) => {
-        characterSave += 1;
-        return `await window.RPHubCharStore.saveAll(${expression})`;
-    });
-    const residual = countResidualCharacterStorage(code);
+    let code = source;
+    if (!runtimeRouted) {
+        code = code.replace(CLOUD_BACKUP_CHARACTER_LOAD, () => {
+            characterLoad += 1;
+            return 'await window.RPHubCharStore.loadAll()';
+        });
+        code = code.replace(createPattern(APP_PATCH_MODES.characterSave), (match, expression) => {
+            characterSave += 1;
+            // 恢复备份存角色卡那次带 force：照样带过去，分卡存储见到它就不再收页面里的旧角色卡（页面要过 1.5 秒才刷新）。
+            return `await window.RPHubCharStore.saveAll(${expression}${/\bforce\s*:\s*true\b/.test(match) ? ', { force: true }' : ''})`;
+        });
+    }
+    const residual = runtimeRouted ? null : countResidualCharacterStorage(code);
     const detected = {
         characterLoad,
         characterSave,
         metaSelector: countSubstring(code, CLOUD_BACKUP_META_SELECTOR),
-        residualCharacterLoad: residual.characterLoad,
-        residualCharacterSave: residual.characterSave
+        ...(runtimeRouted
+            ? { unroutedCharacterAccess: countMatches(code, UNROUTED_CHARACTER_ACCESS) }
+            : { residualCharacterLoad: residual.characterLoad, residualCharacterSave: residual.characterSave })
     };
-    if (characterLoad < 1 || characterSave < 1 || detected.metaSelector !== 1
-        || detected.residualCharacterLoad !== 0 || detected.residualCharacterSave !== 0) {
+    if ((!runtimeRouted && (characterLoad < 1 || characterSave < 1)) || detected.metaSelector !== 1
+        || detected.residualCharacterLoad || detected.residualCharacterSave || detected.unroutedCharacterAccess) {
         rejectPatch(options.version, 'cloud-backup-pattern-match', { detected });
     }
     code = code.replace(CLOUD_BACKUP_META_SELECTOR, `meta[name="${RP_HUB_CLOUD_BACKUP_META_NAME}"]`);

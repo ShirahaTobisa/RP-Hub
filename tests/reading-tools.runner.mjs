@@ -133,6 +133,8 @@ try {
         Object.defineProperty(window.searchMessage, 'content', { configurable: true, enumerable: true, writable: true, value });
     });
     const star = page.locator('[data-chat-index="1"] [data-rph-workshop-attach="reading-tools"] button');
+    // 官方 2.0.7 起屏幕外的楼层只留占位，滚到眼前才画出内容，收藏按钮也是那时才挂上。
+    await page.locator('[data-chat-index="1"]').scrollIntoViewIfNeeded();
     await star.click();
     await page.getByText('已收藏', { exact: true }).waitFor();
     // 收过的消息星形填实；再点一次取消收藏、星形变回空心；第三次点又收上（下面按唯一一条来找）。

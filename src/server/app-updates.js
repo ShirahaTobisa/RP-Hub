@@ -298,6 +298,18 @@ function getRollbackManifestPrevious(manifest) {
     return hasCurrentAppPatchRevision(previous) ? previous : null;
 }
 
+// 官方 2.0.7 起聊天只存改动的小块，更早的版本读不全、再一保存就把聊天弄乱：用上 2.0.7 以后不能换回更早的版本。
+const usesPagedChats = (tag) => compareReleaseVersions(normalizeVersionTag(tag), '2.0.7') >= 0;
+
+// 站点正在用的官方版本：站内更新过就是那一版，否则是部署包自带的。
+const getActiveAppTag = async (current, env) => (hasCurrentAppPatchRevision(current) ? current.upstreamTag : getBundledAppVersion(env));
+
+function blockAppDowngrade(fromTag, toTag) {
+    return usesPagedChats(fromTag) && !usesPagedChats(toTag)
+        ? error(`官方 2.0.7 起换了聊天的存法，更早的版本读不全聊天，不能换回 ${normalizeVersionTag(toTag)}。`, 409, { code: 'RP_HUB_APP_DOWNGRADE_BLOCKED' })
+        : null;
+}
+
 function getStoredVersionRef(version) {
     return typeof version?.upstreamTag === 'string' && version.upstreamTag
         ? version.upstreamTag
@@ -761,6 +773,8 @@ async function handleAppUpdateApply(bucket, body = {}, env, ctx) {
     const current = getManifestCurrent(applied);
     const previous = getManifestPrevious(applied);
     const currentPatchCompatible = hasCurrentAppPatchRevision(current);
+    const downgrade = blockAppDowngrade(await getActiveAppTag(current, env), latest.tag);
+    if (downgrade) return downgrade;
     const mirrorBase = getAppUpdateMirrorBase(env);
     const currentVersionRef = mirrorBase
         ? (typeof current?.upstreamSha === 'string' ? current.upstreamSha : '')
@@ -956,6 +970,8 @@ async function handleAppUpdateRollback(bucket) {
             code: 'RP_HUB_APP_ROLLBACK_PATCH_MISMATCH'
         });
     }
+    const downgrade = blockAppDowngrade(current?.upstreamTag, previous.upstreamTag);
+    if (downgrade) return downgrade;
 
     const manifest = {
         upstreamRepo: UPSTREAM_REPO,

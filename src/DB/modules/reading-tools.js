@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）
 RPHubSDK.register({
-    id: 'reading-tools', name: '阅读工具', version: '1.0.1', requiresApi: 10, hooks: true,
+    id: 'reading-tools', name: '阅读工具', version: '1.0.2', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         const history = () => ctx.app.get('chatHistory') || [];
@@ -100,8 +100,13 @@ RPHubSDK.register({
             row.scrollIntoView({ block: 'center', behavior: 'smooth' });
             row.classList.add('rph-reading-target');
             highlights = row;
-            const body = row.querySelector('.message-content-wrapper > .markdown-body, .message-content-wrapper .markdown-body');
-            if (!body || !globalThis.Highlight || !CSS.highlights) return;
+            paintMatch();
+        }
+        // 2.0.7 起离屏的旧消息会换成等高空块，滚回来再重建；这一行内容一变就按当前选中的结果重新标黄。
+        function paintMatch() {
+            const result = results[selected];
+            const body = highlights.querySelector('.message-content-wrapper > .markdown-body, .message-content-wrapper .markdown-body');
+            if (!result || !body || !globalThis.Highlight || !CSS.highlights) return;
             const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
             const nodes = [];
             let text = '', node;
@@ -188,7 +193,7 @@ RPHubSDK.register({
                 });
             });
         }
-        ctx.events.on('chat-mutation', ({ dirtyRows }) => refresh(dirtyRows));
+        ctx.events.on('chat-mutation', ({ dirtyRows }) => { refresh(dirtyRows); if (dirtyRows.includes(highlights)) paintMatch(); });
         ctx.events.on('generation-end', () => repaintSearch?.());
         refresh();
         ctx.app.watch(() => ctx.app.get('currentView'), async (view, previous) => {

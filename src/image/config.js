@@ -380,16 +380,7 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         return state.db;
     }
 
-    function dbGetFrom(db, key) {
-        return new Promise((resolve, reject) => {
-            if (!db) return resolve(undefined);
-            let request;
-            try { request = db.transaction([DB_STORE], 'readonly').objectStore(DB_STORE).get(key); }
-            catch (error) { reject(error); return; }
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error || new Error('IndexedDB read failed'));
-        });
-    }
+    /* @shared/app-value */
 
     async function dbGet(key) {
         const dbKey = String(key || '');
@@ -402,11 +393,11 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         } else if (dbKey.startsWith('rp_hub_chat_')) {
             incrementPerformance('chatDbGets');
         }
-        try { return await dbGetFrom(await getDb(), key); }
+        try { return await readAppValue(await getDb(), key); }
         catch (error) {
             try { state.db?.close(); } catch (_) { /* no-op */ }
             state.db = null;
-            return dbGetFrom(await getDb(), key);
+            return readAppValue(await getDb(), key);
         }
     }
 

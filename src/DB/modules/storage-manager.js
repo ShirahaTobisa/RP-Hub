@@ -2,7 +2,7 @@
 // 看网页存储用了多少、各类数据各占多少，一键清理已删角色留下的聊天、记忆、分支和旧版残留。
 // 官方页面还有「空间管理」时（2.0.3 及更早）什么都不做。
 RPHubSDK.register({
-    id: 'storage-manager', name: '空间管理', version: '1.0.1', requiresApi: 3,
+    id: 'storage-manager', name: '空间管理', version: '1.0.2', requiresApi: 3,
     init(ctx) {
         'use strict';
         const SCOPED_NAMES = ['chat', 'classic_memories', 'branches'];
@@ -53,7 +53,7 @@ RPHubSDK.register({
             request.onsuccess = () => {
                 const cursor = request.result;
                 if (!cursor) return resolve();
-                visit(source, String(cursor.key), cursor.value);
+                visit(source, cursor.key, cursor.value);
                 cursor.continue();
             };
             request.onerror = () => reject(request.error);
@@ -81,7 +81,8 @@ RPHubSDK.register({
                 const live = new Set(characters.map((character) => character?.uuid).filter(Boolean));
                 const entries = [];
                 const visit = (source, key, value) => {
-                    const logical = storage.getStorageLogicalKey(key);
+                    // 官方 2.0.7 起聊天这类列表的小块存在 [原键, 序号] 下，算到原键头上
+                    const logical = storage.getStorageLogicalKey(Array.isArray(key) ? key[0] : key);
                     if (logical === 'characters' && Array.isArray(value)) value.forEach((character) => character?.uuid && live.add(character.uuid));
                     else if (logical.startsWith('character_') && logical !== 'character_index') live.add(logical.slice('character_'.length));
                     entries.push({ source, key, logical, bytes: entrySize(key, value) });

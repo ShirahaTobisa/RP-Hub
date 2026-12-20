@@ -78,9 +78,12 @@
     const PENDING_UPLOAD_KEY = 'rp_hub_sync_pending_upload_v1'; // 已经开始往服务器传、还没传完；页面关了下次打开提示接着传
     let newMarks = 0;
 
-    function markDirty(dbName, storeName, key) {
+    // key 不传：整个表都算改过；带 upper：从 key 到 upper 这一段里的键都算改过。
+    function markDirty(dbName, storeName, key, upper) {
         if (!CONFIG.knownDatabases.some((dbDef) => dbDef.name === dbName && dbDef.stores.includes(storeName))) return;
-        const markKey = DIRTY_PREFIX + JSON.stringify([dbName, storeName, key === undefined ? null : key]);
+        const mark = [dbName, storeName, key === undefined ? null : key];
+        if (key !== undefined && upper !== undefined) mark.push(upper);
+        const markKey = DIRTY_PREFIX + JSON.stringify(mark);
         try {
             const epoch = localStorage.getItem(DIRTY_EPOCH) || '0';
             if (localStorage.getItem(DIRTY_FULL) === epoch) return; // 这一批已经记了「全部」
@@ -153,8 +156,9 @@
 
     (function hookIndexedDbWrites() {
         if (typeof IDBObjectStore === 'undefined' || typeof IDBCursor === 'undefined' || IDBObjectStore.prototype.put.rphDirtyHooked) return;
-        // 只认字符串和数字键，别的键当成整个表都改过
-        const simpleKey = (key) => (typeof key === 'string' || typeof key === 'number' ? key : undefined);
+        // 只认字符串、数字和由它们组成的数组键（官方 2.0.7 起聊天的小块用数组键），别的键当成整个表都改过
+        const simpleKey = (key) => (typeof key === 'string' || typeof key === 'number'
+            || (Array.isArray(key) && key.every((part) => simpleKey(part) !== undefined)) ? key : undefined);
         const keyOf = (store, value, key) => {
             if (key !== undefined) return simpleKey(key);
             const path = store.keyPath;
@@ -166,8 +170,8 @@
             const native = proto[name];
             const wrapped = function (...args) {
                 try {
-                    const { store, key } = describe(this, args);
-                    markDirty(store.transaction.db.name, store.name, key);
+                    const { store, key, upper } = describe(this, args);
+                    markDirty(store.transaction.db.name, store.name, key, upper);
                 } catch (_) { /* 记账出错不影响写入本身 */ }
                 return native.apply(this, args);
             };
@@ -176,7 +180,12 @@
         };
         hook(IDBObjectStore.prototype, 'put', (store, [value, key]) => ({ store, key: keyOf(store, value, key) }));
         hook(IDBObjectStore.prototype, 'add', (store, [value, key]) => ({ store, key: keyOf(store, value, key) }));
-        hook(IDBObjectStore.prototype, 'delete', (store, [key]) => ({ store, key: simpleKey(key) }));
+        // 按范围删（官方 2.0.7 起常见）：记下范围的两头；有一头没有或认不出，就当整个表都改过
+        hook(IDBObjectStore.prototype, 'delete', (store, [key]) => {
+            if (!(key instanceof IDBKeyRange)) return { store, key: simpleKey(key) };
+            const upper = simpleKey(key.upper);
+            return { store, key: upper === undefined ? undefined : simpleKey(key.lower), upper };
+        });
         hook(IDBObjectStore.prototype, 'clear', (store) => ({ store, key: undefined }));
         hook(IDBCursor.prototype, 'update', (cursor) => ({ store: storeOf(cursor.source), key: simpleKey(cursor.primaryKey) }));
         hook(IDBCursor.prototype, 'delete', (cursor) => ({ store: storeOf(cursor.source), key: simpleKey(cursor.primaryKey) }));
@@ -207,7 +216,8 @@
     }
 
     {
-        // 1.8.1+ 上游存储外置适配：RPHubStorage 赋值拦截门禁（等价于旧版 app.js 内注入的 pull-restore 写门禁）
+        // 1.8.1+ 上游存储外置适配：RPHubStorage 赋值拦截门禁（等价于旧版 app.js 内注入的 pull-restore 写门禁），
+        // 同一处把角色卡的整表读写接到分卡存储
         let rphubStorageValue;
         const setMethodArguments = new Map([
             ['setStoredValue', { valueIndex: 1, optionsIndex: 2 }],
@@ -218,7 +228,9 @@
             'setScopedStoredValue',
             'deleteStoredValue',
             'deleteScopedStoredValue',
-            'deleteStorageKeys'
+            'deleteStorageKeys',
+            'setStoredValues', // 2.0.7 起：一次存多项
+            'saveUsageRecord'
         ];
         const wrapWriteMethod = (storage, methodName) => {
             const originalMethod = storage[methodName];
@@ -248,6 +260,36 @@
             };
         };
 
+        // 整表读写角色卡（'characters'）的地方转给分卡存储 RPHubCharStore。官方 2.0.7 起靠这里接管；
+        // 2.0.6 及更早是改 app.js 的文字直接调分卡存储，走不到这里。gated 是已经带延后的那一层。
+        const routeCharacters = (storage, gated, replace) => {
+            const charStore = () => globalThis.RPHubCharStore;
+            const { setStoredValue, setStoredValues } = gated;
+            // 官方「恢复备份」提交后马上刷新、读存档失败后停在报错上，这两种时候都不再把页面里的角色卡写回去（官方自己的写入也是这样停的）
+            let paused = false;
+            const save = (list) => (paused ? Promise.resolve() : charStore().saveAll(list));
+            replace('pauseWrites', () => { paused = true; storage.pauseWrites(); });
+            replace('getStoredValue', (name, ...rest) => (name === 'characters' ? charStore().loadAll() : storage.getStoredValue(name, ...rest)));
+            replace('setStoredValue', (name, ...rest) => (name === 'characters' ? save(rest[0]) : setStoredValue(name, ...rest)));
+            replace('setStoredValues', async ({ characters, ...values }) => {
+                if (characters !== undefined) await save(characters);
+                return setStoredValues(values);
+            });
+            replace('createRestore', () => {
+                const restore = storage.createRestore();
+                const commit = async (characters) => {
+                    paused = true;
+                    try {
+                        await charStore().commitRestored(characters, restore);
+                    } catch (error) {
+                        paused = false;
+                        throw error;
+                    }
+                };
+                return { ...restore, commit: wrapWriteMethod({ commit }, 'commit') };
+            });
+        };
+
         Object.defineProperty(window, 'RPHubStorage', {
             configurable: true,
             enumerable: true,
@@ -271,15 +313,14 @@
                         value: value[key]
                     });
                 }
-                for (const methodName of writeMethodNames) {
-                    if (typeof value[methodName] !== 'function') continue;
-                    Object.defineProperty(wrapped, methodName, {
-                        configurable: true,
-                        enumerable: Object.prototype.propertyIsEnumerable.call(value, methodName),
-                        writable: true,
-                        value: wrapWriteMethod(value, methodName)
-                    });
-                }
+                // 官方有这个方法才换
+                const replace = (methodName, method) => {
+                    if (typeof value[methodName] === 'function') wrapped[methodName] = method;
+                };
+                for (const methodName of writeMethodNames) replace(methodName, wrapWriteMethod(value, methodName));
+                // 2.0.7 起聊天只存改动的小块：官方先备好数据、交回一个真正去写的函数，要延后的是这个函数
+                replace('prepareListSave', (...args) => wrapWriteMethod({ write: value.prepareListSave(...args) }, 'write'));
+                routeCharacters(value, wrapped, replace);
                 rphubStorageValue = Object.freeze(wrapped);
             }
         });
@@ -1249,26 +1290,24 @@
     async function rebuildDirtyRegions(layout, tokens, localEntries) {
         const old = layout.chunks.map((chunk) => ({ checksum: chunk.c, length: chunk.l, records: chunk.r, from: chunk.f, fromLine: chunk.fl, to: chunk.t, splitLine: chunk.sl === 1 }));
         const marked = new Set([0, old.length - 1]);
-        const dirtyStores = new Set();
+        // 每个记号是快照里的一段：整个表、一个键，或一段键（按范围删过）
+        const ranges = [];
         for (const token of tokens) {
             let parsed;
             try { parsed = JSON.parse(token); } catch (_) { continue; }
-            const [dbName, storeName, key] = Array.isArray(parsed) ? parsed : [];
+            const [dbName, storeName, key, upper = key] = Array.isArray(parsed) ? parsed : [];
             if (typeof dbName !== 'string' || typeof storeName !== 'string') continue;
-            if (key === null || key === undefined) {
-                dirtyStores.add(`${dbName}\n${storeName}`);
-                const start = { k: 'ss', d: dbName, s: storeName };
-                const end = { k: 'se', d: dbName, s: storeName };
-                old.forEach((chunk, index) => { if (compareUnits(chunk.to, start) >= 0 && compareUnits(chunk.from, end) <= 0) marked.add(index); });
-            } else {
-                const ref = { k: 'rec', d: dbName, s: storeName, key };
-                const index = old.findIndex((chunk) => compareUnits(chunk.to, ref) >= 0);
-                marked.add(index === -1 ? old.length - 1 : index);
-            }
+            const whole = key === null || key === undefined;
+            const start = whole ? { k: 'ss', d: dbName, s: storeName } : { k: 'rec', d: dbName, s: storeName, key };
+            const end = whole ? { k: 'se', d: dbName, s: storeName } : { k: 'rec', d: dbName, s: storeName, key: upper };
+            ranges.push([start, end]);
+            // 从装着这一段开头的块（新键落在两块之间时是后一块）标到这一段结束
+            let index = old.findIndex((chunk) => compareUnits(chunk.to, start) >= 0);
+            if (index === -1) index = old.length - 1;
+            do marked.add(index); while (++index < old.length && compareUnits(old[index].from, end) <= 0);
         }
-        const dirtyTokens = new Set(tokens);
         const isDirty = (ref) => ref.k === 'ls'
-            || (ref.k === 'rec' && (dirtyStores.has(`${ref.d}\n${ref.s}`) || dirtyTokens.has(JSON.stringify([ref.d, ref.s, ref.key]))));
+            || (ref.k === 'rec' && ranges.some(([start, end]) => compareUnits(ref, start) >= 0 && compareUnits(ref, end) <= 0));
         const regions = mergeRegions(old, [...marked].map((index) => ({ start: index, end: index })), isDirty);
         const inRegion = (index) => regions.some((region) => index >= region.start && index <= region.end);
         const cleanRecords = old.reduce((sum, chunk, index) => sum + (inRegion(index) ? 0 : chunk.records), 0);
@@ -1299,8 +1338,10 @@
     async function buildSnapshotPlan(mode = 'full') {
         const dirtyState = takeDirty();
         const tokens = [...dirtyState.marks.keys()];
-        // 小说页和角色生成页没有记脏的钩子（覆盖层脚本只注入主页），它们各自写的那个键每次都按改过处理，不然云端会悄悄变旧。
-        tokens.push(JSON.stringify(['RPHubDB', 'store', 'rp_hub_novel_library']), JSON.stringify(['AICharGen', 'characters', 'ai_chargen_characters']));
+        // 小说页和角色生成页没有记脏的钩子（覆盖层脚本只注入主页），它们各自写的键每次都按改过处理，不然云端会悄悄变旧。
+        // 小说从官方 2.0.7 起每本书另存一条（键是 [书库键, 书的 id]），这一段也算上。
+        tokens.push(JSON.stringify(['RPHubDB', 'store', 'rp_hub_novel_library']), JSON.stringify(['AICharGen', 'characters', 'ai_chargen_characters']),
+            JSON.stringify(['RPHubDB', 'store', ['rp_hub_novel_library'], ['rp_hub_novel_library', []]]));
         // 本机设置只读这一次，两遍生成共用：页面（比如生图模块）在上传中途写个设置项，不会让两遍对不上
         const localEntries = readLocalStorageSnapshot();
         const layout = mode === 'fast' ? await loadSyncLayout() : null;
@@ -3629,7 +3670,6 @@
     // ---- 万相广场的卡有新版本：打开角色卡管理时自动查（每天最多一次），点右上角的「检查更新」马上查全部，
     // 点卡片上的「检查更新」只查那一张（认不出对应广场上哪张时自己选）；
     // 点「更新」在内嵌的万相广场打开那张卡，在那里点「导入」就原地换成新版，聊天记录不动 ----
-    const FORUM_BASE = 'https://rphforum.zeabur.app';
     const CARD_UPDATES_KEY = 'rp_hub_card_updates_v1';
     const CARD_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
     // 本机和广场的时钟可能差几分钟：导入前后 10 分钟内的改动不算更新。
@@ -3700,9 +3740,14 @@
         return before.find((card) => card.same) || (before.length === 1 ? before[0] : undefined);
     }
 
+    // 万相广场的地址跟着官方页面走（2.0.6 和 2.0.7 的域名不一样）；页面上没有广场时用新域名。
+    function forumOrigin() {
+        try { return new URL(getVueProxy()?.squareUrl).origin; } catch (_) { return 'https://rphforum.sta1n.cn'; }
+    }
+
     // 广场没开跨域，由本站代查同名的卡；每张卡的结果是同名卡的列表，查不到那张时是 null。
     async function searchForumCards(chars) {
-        const { results } = await postSync({ action: 'forum-cards', cards: chars.map((char) => (
+        const { results } = await postSync({ action: 'forum-cards', forum: forumOrigin(), cards: chars.map((char) => (
             { name: char.name, description: char.description, creatorNotes: char.creator_notes })) },
         { retryCount: 0, keepPasswordOnAuthError: true });
         return results || [];
@@ -3748,7 +3793,7 @@
     // 在 RP-Hub 内嵌的万相广场里打开这张卡；离开广场之前在那里导入同名的卡，就原地更新这张卡。
     // 页面上没有万相广场时开新标签页，只能手动导入。
     async function openCardUpdate(char, id) {
-        const url = `${FORUM_BASE}/card/${encodeURIComponent(id)}`;
+        const url = `${forumOrigin()}/card/${encodeURIComponent(id)}`;
         const proxy = getVueProxy();
         if (!proxy || !('squareUrl' in proxy)) return void window.open(url, '_blank', 'noopener');
         if (proxy.currentView !== 'square') {
@@ -3966,7 +4011,7 @@
     window.addEventListener('message', (event) => {
         const target = pendingCardUpdate;
         const { type, requestId, buffer } = event.data || {};
-        if (!target || type !== 'RPH_FORUM_IMPORT_CARD' || event.origin !== FORUM_BASE) return;
+        if (!target || type !== 'RPH_FORUM_IMPORT_CARD' || event.origin !== forumOrigin()) return;
         if (![...document.querySelectorAll('iframe')].some((frame) => frame.contentWindow === event.source)) return;
         if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId) || !(buffer instanceof ArrayBuffer)) return;
         let data;
@@ -4371,10 +4416,6 @@
 
         try {
             updateProgress(8, '正在保存本地数据…');
-            if (!globalThis.RPHubCharStore || typeof globalThis.RPHubCharStore.assertPushAllowed !== 'function') {
-                throw new Error('页面未完整加载，请刷新后重试。');
-            }
-            await globalThis.RPHubCharStore.assertPushAllowed();
             await flushAppState();
 
             // 整理途中本地数据被改了（第二遍生成的分片和第一遍对不上）就重新来一次；已经在后台上传时不再自动重来

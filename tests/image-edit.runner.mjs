@@ -305,7 +305,7 @@ try {
     }
     {
         const page = await device({ content: marker, records: [] });
-        await page.route('https://rphforum.zeabur.app/**', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><script>
+        await page.route(/^https:\/\/rphforum\.(sta1n\.cn|zeabur\.app)\//, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><script>
             addEventListener('message', event => {
                 if (event.data.buffer) parent.postMessage({ type: 'RPH_FORUM_IMPORT_CARD', requestId: 'attribution-test', buffer: event.data.buffer }, event.origin, [event.data.buffer]);
                 if (event.data.type === 'RPHUB_IMPORT_RESULT') window.importResult = event.data;
@@ -316,12 +316,13 @@ try {
             squareTestApp.currentView = 'square';
         });
         await page.waitForFunction(() => !squareTestApp.isSquareLoading);
-        const square = page.frames().find(item => item.url().startsWith('https://rphforum.zeabur.app/'));
-        await page.evaluate(({ png, marker }) => {
+        const plaza = await page.evaluate(() => new URL(squareTestApp.squareUrl).origin);
+        const square = page.frames().find(item => item.url().startsWith(plaza + '/'));
+        await page.evaluate(({ png, marker, plaza }) => {
             const data = { spec: 'chara_card_v2', data: { name: '测试角色', first_mes: marker } };
             const bytes = RPHubCardUtils.injectPngTextChunk(Uint8Array.from(png), 'chara', RPHubCardUtils.encodeBase64Utf8(JSON.stringify(data)));
-            document.querySelector('iframe[src*="rphforum.zeabur.app"]').contentWindow.postMessage({ buffer: bytes.buffer }, 'https://rphforum.zeabur.app', [bytes.buffer]);
-        }, { png: [...png], marker });
+            document.querySelector(`iframe[src^="${plaza}/"]`).contentWindow.postMessage({ buffer: bytes.buffer }, plaza, [bytes.buffer]);
+        }, { png: [...png], marker, plaza });
         await square.waitForFunction(() => window.importResult);
         assert.equal((await square.evaluate(() => importResult)).error, undefined);
         assert.equal(await app(page, 'currentView'), 'square');

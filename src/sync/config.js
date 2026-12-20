@@ -78,9 +78,12 @@
     const PENDING_UPLOAD_KEY = 'rp_hub_sync_pending_upload_v1'; // 已经开始往服务器传、还没传完；页面关了下次打开提示接着传
     let newMarks = 0;
 
-    function markDirty(dbName, storeName, key) {
+    // key 不传：整个表都算改过；带 upper：从 key 到 upper 这一段里的键都算改过。
+    function markDirty(dbName, storeName, key, upper) {
         if (!CONFIG.knownDatabases.some((dbDef) => dbDef.name === dbName && dbDef.stores.includes(storeName))) return;
-        const markKey = DIRTY_PREFIX + JSON.stringify([dbName, storeName, key === undefined ? null : key]);
+        const mark = [dbName, storeName, key === undefined ? null : key];
+        if (key !== undefined && upper !== undefined) mark.push(upper);
+        const markKey = DIRTY_PREFIX + JSON.stringify(mark);
         try {
             const epoch = localStorage.getItem(DIRTY_EPOCH) || '0';
             if (localStorage.getItem(DIRTY_FULL) === epoch) return; // 这一批已经记了「全部」
@@ -153,8 +156,9 @@
 
     (function hookIndexedDbWrites() {
         if (typeof IDBObjectStore === 'undefined' || typeof IDBCursor === 'undefined' || IDBObjectStore.prototype.put.rphDirtyHooked) return;
-        // 只认字符串和数字键，别的键当成整个表都改过
-        const simpleKey = (key) => (typeof key === 'string' || typeof key === 'number' ? key : undefined);
+        // 只认字符串、数字和由它们组成的数组键（官方 2.0.7 起聊天的小块用数组键），别的键当成整个表都改过
+        const simpleKey = (key) => (typeof key === 'string' || typeof key === 'number'
+            || (Array.isArray(key) && key.every((part) => simpleKey(part) !== undefined)) ? key : undefined);
         const keyOf = (store, value, key) => {
             if (key !== undefined) return simpleKey(key);
             const path = store.keyPath;
@@ -166,8 +170,8 @@
             const native = proto[name];
             const wrapped = function (...args) {
                 try {
-                    const { store, key } = describe(this, args);
-                    markDirty(store.transaction.db.name, store.name, key);
+                    const { store, key, upper } = describe(this, args);
+                    markDirty(store.transaction.db.name, store.name, key, upper);
                 } catch (_) { /* 记账出错不影响写入本身 */ }
                 return native.apply(this, args);
             };
@@ -176,7 +180,12 @@
         };
         hook(IDBObjectStore.prototype, 'put', (store, [value, key]) => ({ store, key: keyOf(store, value, key) }));
         hook(IDBObjectStore.prototype, 'add', (store, [value, key]) => ({ store, key: keyOf(store, value, key) }));
-        hook(IDBObjectStore.prototype, 'delete', (store, [key]) => ({ store, key: simpleKey(key) }));
+        // 按范围删（官方 2.0.7 起常见）：记下范围的两头；有一头没有或认不出，就当整个表都改过
+        hook(IDBObjectStore.prototype, 'delete', (store, [key]) => {
+            if (!(key instanceof IDBKeyRange)) return { store, key: simpleKey(key) };
+            const upper = simpleKey(key.upper);
+            return { store, key: upper === undefined ? undefined : simpleKey(key.lower), upper };
+        });
         hook(IDBObjectStore.prototype, 'clear', (store) => ({ store, key: undefined }));
         hook(IDBCursor.prototype, 'update', (cursor) => ({ store: storeOf(cursor.source), key: simpleKey(cursor.primaryKey) }));
         hook(IDBCursor.prototype, 'delete', (cursor) => ({ store: storeOf(cursor.source), key: simpleKey(cursor.primaryKey) }));
@@ -207,7 +216,8 @@
     }
 
     {
-        // 1.8.1+ 上游存储外置适配：RPHubStorage 赋值拦截门禁（等价于旧版 app.js 内注入的 pull-restore 写门禁）
+        // 1.8.1+ 上游存储外置适配：RPHubStorage 赋值拦截门禁（等价于旧版 app.js 内注入的 pull-restore 写门禁），
+        // 同一处把角色卡的整表读写接到分卡存储
         let rphubStorageValue;
         const setMethodArguments = new Map([
             ['setStoredValue', { valueIndex: 1, optionsIndex: 2 }],
@@ -218,7 +228,9 @@
             'setScopedStoredValue',
             'deleteStoredValue',
             'deleteScopedStoredValue',
-            'deleteStorageKeys'
+            'deleteStorageKeys',
+            'setStoredValues', // 2.0.7 起：一次存多项
+            'saveUsageRecord'
         ];
         const wrapWriteMethod = (storage, methodName) => {
             const originalMethod = storage[methodName];
@@ -248,6 +260,36 @@
             };
         };
 
+        // 整表读写角色卡（'characters'）的地方转给分卡存储 RPHubCharStore。官方 2.0.7 起靠这里接管；
+        // 2.0.6 及更早是改 app.js 的文字直接调分卡存储，走不到这里。gated 是已经带延后的那一层。
+        const routeCharacters = (storage, gated, replace) => {
+            const charStore = () => globalThis.RPHubCharStore;
+            const { setStoredValue, setStoredValues } = gated;
+            // 官方「恢复备份」提交后马上刷新、读存档失败后停在报错上，这两种时候都不再把页面里的角色卡写回去（官方自己的写入也是这样停的）
+            let paused = false;
+            const save = (list) => (paused ? Promise.resolve() : charStore().saveAll(list));
+            replace('pauseWrites', () => { paused = true; storage.pauseWrites(); });
+            replace('getStoredValue', (name, ...rest) => (name === 'characters' ? charStore().loadAll() : storage.getStoredValue(name, ...rest)));
+            replace('setStoredValue', (name, ...rest) => (name === 'characters' ? save(rest[0]) : setStoredValue(name, ...rest)));
+            replace('setStoredValues', async ({ characters, ...values }) => {
+                if (characters !== undefined) await save(characters);
+                return setStoredValues(values);
+            });
+            replace('createRestore', () => {
+                const restore = storage.createRestore();
+                const commit = async (characters) => {
+                    paused = true;
+                    try {
+                        await charStore().commitRestored(characters, restore);
+                    } catch (error) {
+                        paused = false;
+                        throw error;
+                    }
+                };
+                return { ...restore, commit: wrapWriteMethod({ commit }, 'commit') };
+            });
+        };
+
         Object.defineProperty(window, 'RPHubStorage', {
             configurable: true,
             enumerable: true,
@@ -271,15 +313,14 @@
                         value: value[key]
                     });
                 }
-                for (const methodName of writeMethodNames) {
-                    if (typeof value[methodName] !== 'function') continue;
-                    Object.defineProperty(wrapped, methodName, {
-                        configurable: true,
-                        enumerable: Object.prototype.propertyIsEnumerable.call(value, methodName),
-                        writable: true,
-                        value: wrapWriteMethod(value, methodName)
-                    });
-                }
+                // 官方有这个方法才换
+                const replace = (methodName, method) => {
+                    if (typeof value[methodName] === 'function') wrapped[methodName] = method;
+                };
+                for (const methodName of writeMethodNames) replace(methodName, wrapWriteMethod(value, methodName));
+                // 2.0.7 起聊天只存改动的小块：官方先备好数据、交回一个真正去写的函数，要延后的是这个函数
+                replace('prepareListSave', (...args) => wrapWriteMethod({ write: value.prepareListSave(...args) }, 'write'));
+                routeCharacters(value, wrapped, replace);
                 rphubStorageValue = Object.freeze(wrapped);
             }
         });

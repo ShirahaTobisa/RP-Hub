@@ -26,6 +26,8 @@
 await window.RPHubCharStore.saveAll($1)
 ```
 
+恢复云端备份（官方 2.0.4～2.0.6，云端备份是 2.0.4 加的）：官方恢复时会暂停页面的写入，免得刷新前把旧数据写回去；这条替换让页面的角色卡保存绕过了这个暂停。从恢复写完角色卡到页面刷新约 1.5 秒，页面里的旧角色卡如果正好在这段时间触发自动保存（角色卡改动后 1 秒触发），会盖掉刚恢复的角色卡。修订 `r2-character-split-e2b-v7` 起，`cloud-backup.js` 里恢复存角色卡的那次调用照官方原样带上 `{ force: true }`；分卡存储（`RPHubCharStore.saveAll`）收到带 force 的保存以后，不带的不再收，那次没存成就照常收。2.0.7 起角色卡走运行时接管，由接管层拦。`tests/cloud-backup-restore.runner.mjs` 在恢复存完后故意再存一次旧角色卡来验证。
+
 ### 2. 角色装载
 
 模式：
@@ -101,7 +103,7 @@ sha256Text(JSON.stringify([
 
 ## 提交前不变量
 
-一次更新只有同时满足以下条件才允许写入 app-update 槽：
+官方 2.0.6 及更早的版本，一次更新只有同时满足以下条件才允许写入 app-update 槽（2.0.7 起的条件见「官方 2.0.7 起：运行时接管」）：
 
 - 角色保存模式替换至少 1 次。
 - 角色装载模式替换至少 1 次。
@@ -124,14 +126,28 @@ app-update 的提交边界同样 fail closed：每次更新写入一个新的不
 `DB/char-store.js` 暴露冻结对象 `globalThis.RPHubCharStore`：
 
 - `loadAll()`：按 index 顺序加载逐卡记录；index 不存在但旧数组存在时先原子迁移；两者均不存在返回 `null`。
-- `saveAll(list)`：用“JSON 长度 + FNV-1a”内存哈希只重写变化的卡；成员或顺序变化时重写 index；删除角色只删除该角色记录，不动聊天和记忆键。
+- `saveAll(list, { force })`：用“JSON 长度 + FNV-1a”内存哈希只重写变化的卡；成员或顺序变化时重写 index；删除角色只删除该角色记录，不动聊天和记忆键。带 `force` 的只有官方 2.0.4～2.0.6 恢复云端备份的那一次：收到以后，这个页面里不带 `force` 的保存不再写（直接返回）；那次没存成，之后的照常收，已经挡掉的不补写。
 - `migrate()`：单个 readwrite 事务中写逐卡记录和 index，最后删除旧键；失败整体回滚。
 - `waitForPendingMutations()`：仅供 bootstrap 在失败 pull 释放 deferred 写入后等待角色 mutationQueue 清空。
-- `assertPushAllowed()`：等待当前 app.js 自检；发现未补丁角色保存调用时显示告警并阻止 push；fetch 失败按规格静默跳过。
+- `commitRestored(list, restore)`：给官方 2.0.7「恢复备份」用，`restore` 是官方 `createRestore()` 的结果。先校验角色卡，把改过的卡和新顺序用 `restore.stage` 暂存，再调 `restore.commit`：聊天、角色卡、顺序在官方那一笔事务里一起写完，失败整体回滚。官方提交时要往旧键写的整表只给它一个记号 `rph-restored`；`loadAll()` 遇到这个记号当作旧键不存在，下一次 `saveAll()` 把它删掉。插件直接读 `rp_hub_characters` 可能读到这个记号。
 
 缺 UUID 时使用 `crypto.randomUUID()` 并写回卡对象。重复 UUID 或无效卡会拒绝整个保存/迁移，不合并、不改写为另一份存档。单卡 JSON 长度超过 100MiB 时记录键名和大小后仍尝试 IndexedDB 写入，底层错误不吞掉。
 
 补丁修订 `r2-character-split-e2b-v6` 增加官方 2.0.6 的头像缓存释放：切换到小头像或无角色时，撤销上一张大头像的 Blob URL 并清空缓存；同一张大头像仍复用原 URL。该改动通过共享 app.js 补丁应用，旧版没有此缓存时不增加代码。图片归属仍由图片模块按角色 UUID 处理。
+
+## 官方 2.0.7 起：运行时接管
+
+官方 2.0.7 重写了存储层：保存成不成自己就返回真假，聊天只存改动的小块（键是 `[原键, 序号]`），多了一次存多项的 `setStoredValues`、`prepareListSave`、`saveUsageRecord` 和恢复备份用的 `createRestore`。源码里有 `setStoredValues` 的 app.js 不再套上面三个补丁模式，2.0.6 及更早的 app.js 补丁输出不变：
+
+- app.js 只插持久化桥、打头像缓存修复；桥里用到的名字缺一个，或 `saveData` 不再自己返回真假，就拒绝并走人工适配。
+- cloud-backup.js 只改服务地址的 meta 名。
+- 两个文件里只要有别的调用拿 `'characters'` 或 `{ characters … }` 当第一个参数（`unroutedCharacterAccess` 不为 0），说明上游换了读写角色卡整表的办法，同样拒绝。
+- 整表读写角色卡的地方由 bootstrap 包住的 `window.RPHubStorage` 转给 RPHubCharStore（`getStoredValue('characters')`、`setStoredValue('characters', …)`、`setStoredValues({ characters, … })`、`createRestore().commit`）。同一层把 pull 恢复期间要延后的写入补上 `setStoredValues`、`saveUsageRecord`、`prepareListSave` 交回的写入函数和恢复备份的提交。官方停写（`pauseWrites`，读存档失败时调；恢复备份提交后也停）以后，页面里的角色卡同样不再写进分卡存储。
+- 有了这层接管，RPHubCharStore 原来的 app.js 自检（`assertPushAllowed`）已删除。
+- 快速上传的记账认数组键和按范围的删除；直接读主程序数据的地方（生图模块、插件的 `ctx.appDb.get`）遇到有小块的键改用官方读法。
+- 程序更新和回退：正在用 2.0.7 以上时拒绝换回更早的版本（`RP_HUB_APP_DOWNGRADE_BLOCKED`），旧版读不全分块的聊天。
+- 测试版更新和回退：2026.12.11 及更早的测试版没有这层接管。站点正在用 2.0.7 以上时，拒绝换成这些版本，也拒绝回退到它们的部署（`RP_HUB_RELEASE_DOWNGRADE_BLOCKED`；上一次部署的版本号从部署说明里读，读不出来按旧的算）。在 Cloudflare 后台手动回退拦不住，不要这样做。
+- 补丁修订号递增到 `r2-character-split-e2b-v7`：只有官方 2.0.4～2.0.6 的 `cloud-backup.js` 输出变了（见「角色保存」），`app.js` 的输出没变。站内更新过程序的站换上这版测试版后，存着的旧补丁输出不再用，自动改用部署包打包时带的那一版官方程序，原来记着的「上一版」也退不回去，要别的版本再应用一次程序更新。所以带这个修订号的第一版测试版，部署包要带 2.0.6：带了 2.0.7，这些站会被直接换到 2.0.7，之后换不回更早的版本。旧测试版自己的补丁器不认 2.0.7，装不上。
 
 ## 人工适配流程
 
@@ -139,7 +155,7 @@ app-update 的提交边界同样 fail closed：每次更新写入一个新的不
 
 1. 用 `git show <tag>:assets/js/app.js` 取得原始上游文件，不在生成后的 app.js 上继续手改。
 2. 查明新的角色保存、角色装载和 `manualSave`/持久化符号位置，确认语义仍可映射到 `RPHubCharStore` 与 E2b 桥。
-3. 只修改 `DB/app-patches.mjs` 中对应模式、桥生成逻辑或返回契约加固锚点，并递增 `RP_HUB_APP_PATCH_REVISION`。
+3. 只修改 `DB/app-patches.mjs` 中对应模式、桥生成逻辑或返回契约加固锚点，并递增 `RP_HUB_APP_PATCH_REVISION`（已支持版本的补丁输出一个字节都没变时不用递增）。
 4. 在 `tests/package-upstream.test.mjs` 补上目标 tag 的检查（它默认取分发端最新收录的上游），至少覆盖改名接口拒绝和锚点失效拒绝。
 5. 运行 `npm run test:all`。补丁数量不能作为唯一判断，必须同时通过不变量、生成 JS 语法、角色迁移、同步、Worker 更新拒绝和旧槽 revision 测试。
 6. 更新 `_worker.js` 的 bundled 上游版本/commit 后运行 `node scripts/rebuild.mjs`，再执行一次全量测试。

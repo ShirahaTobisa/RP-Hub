@@ -435,26 +435,24 @@
     async function rebuildDirtyRegions(layout, tokens, localEntries) {
         const old = layout.chunks.map((chunk) => ({ checksum: chunk.c, length: chunk.l, records: chunk.r, from: chunk.f, fromLine: chunk.fl, to: chunk.t, splitLine: chunk.sl === 1 }));
         const marked = new Set([0, old.length - 1]);
-        const dirtyStores = new Set();
+        // 每个记号是快照里的一段：整个表、一个键，或一段键（按范围删过）
+        const ranges = [];
         for (const token of tokens) {
             let parsed;
             try { parsed = JSON.parse(token); } catch (_) { continue; }
-            const [dbName, storeName, key] = Array.isArray(parsed) ? parsed : [];
+            const [dbName, storeName, key, upper = key] = Array.isArray(parsed) ? parsed : [];
             if (typeof dbName !== 'string' || typeof storeName !== 'string') continue;
-            if (key === null || key === undefined) {
-                dirtyStores.add(`${dbName}\n${storeName}`);
-                const start = { k: 'ss', d: dbName, s: storeName };
-                const end = { k: 'se', d: dbName, s: storeName };
-                old.forEach((chunk, index) => { if (compareUnits(chunk.to, start) >= 0 && compareUnits(chunk.from, end) <= 0) marked.add(index); });
-            } else {
-                const ref = { k: 'rec', d: dbName, s: storeName, key };
-                const index = old.findIndex((chunk) => compareUnits(chunk.to, ref) >= 0);
-                marked.add(index === -1 ? old.length - 1 : index);
-            }
+            const whole = key === null || key === undefined;
+            const start = whole ? { k: 'ss', d: dbName, s: storeName } : { k: 'rec', d: dbName, s: storeName, key };
+            const end = whole ? { k: 'se', d: dbName, s: storeName } : { k: 'rec', d: dbName, s: storeName, key: upper };
+            ranges.push([start, end]);
+            // 从装着这一段开头的块（新键落在两块之间时是后一块）标到这一段结束
+            let index = old.findIndex((chunk) => compareUnits(chunk.to, start) >= 0);
+            if (index === -1) index = old.length - 1;
+            do marked.add(index); while (++index < old.length && compareUnits(old[index].from, end) <= 0);
         }
-        const dirtyTokens = new Set(tokens);
         const isDirty = (ref) => ref.k === 'ls'
-            || (ref.k === 'rec' && (dirtyStores.has(`${ref.d}\n${ref.s}`) || dirtyTokens.has(JSON.stringify([ref.d, ref.s, ref.key]))));
+            || (ref.k === 'rec' && ranges.some(([start, end]) => compareUnits(ref, start) >= 0 && compareUnits(ref, end) <= 0));
         const regions = mergeRegions(old, [...marked].map((index) => ({ start: index, end: index })), isDirty);
         const inRegion = (index) => regions.some((region) => index >= region.start && index <= region.end);
         const cleanRecords = old.reduce((sum, chunk, index) => sum + (inRegion(index) ? 0 : chunk.records), 0);
@@ -485,8 +483,10 @@
     async function buildSnapshotPlan(mode = 'full') {
         const dirtyState = takeDirty();
         const tokens = [...dirtyState.marks.keys()];
-        // 小说页和角色生成页没有记脏的钩子（覆盖层脚本只注入主页），它们各自写的那个键每次都按改过处理，不然云端会悄悄变旧。
-        tokens.push(JSON.stringify(['RPHubDB', 'store', 'rp_hub_novel_library']), JSON.stringify(['AICharGen', 'characters', 'ai_chargen_characters']));
+        // 小说页和角色生成页没有记脏的钩子（覆盖层脚本只注入主页），它们各自写的键每次都按改过处理，不然云端会悄悄变旧。
+        // 小说从官方 2.0.7 起每本书另存一条（键是 [书库键, 书的 id]），这一段也算上。
+        tokens.push(JSON.stringify(['RPHubDB', 'store', 'rp_hub_novel_library']), JSON.stringify(['AICharGen', 'characters', 'ai_chargen_characters']),
+            JSON.stringify(['RPHubDB', 'store', ['rp_hub_novel_library'], ['rp_hub_novel_library', []]]));
         // 本机设置只读这一次，两遍生成共用：页面（比如生图模块）在上传中途写个设置项，不会让两遍对不上
         const localEntries = readLocalStorageSnapshot();
         const layout = mode === 'fast' ? await loadSyncLayout() : null;

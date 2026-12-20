@@ -41,6 +41,7 @@ let forum = {
     '重岳': [{ id: 'e1', createdAt: day(5), updatedAt: day(20), same: false }]
 };
 let failing = false;
+let askedForum = null;
 
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -50,12 +51,13 @@ try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     page.on('pageerror', (error) => errors.push(error.message));
-    // 测试不碰真的万相广场：内嵌广场的页面和本站代查都换成假的。
-    await page.route('https://rphforum.zeabur.app/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>plaza</title>' }));
+    // 测试不碰真的万相广场：内嵌广场的页面和本站代查都换成假的。官方 2.0.6 和 2.0.7 的广场域名不一样，两个都拦。
+    await page.route(/^https:\/\/rphforum\.(sta1n\.cn|zeabur\.app)\//, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>plaza</title>' }));
     await page.route('**/api/rp-sync', (route) => {
         const body = route.request().postDataJSON();
         if (body?.action !== 'forum-cards') return route.continue();
         asked.push(body.cards);
+        askedForum = body.forum;
         return route.fulfill({ json: { ok: true, results: body.cards.map((card) => (failing ? null : forum[card.name] || [])) } });
     });
     await page.goto(harness.url + '/seed.html');
@@ -94,8 +96,12 @@ try {
     };
 
     await load(6);
+    // 广场地址按官方页面实际用的来。
+    const plaza = await app('return new URL(proxy.squareUrl).origin');
+    const plazaOpens = (path) => page.waitForFunction((src) => document.querySelector('iframe')?.getAttribute('src')?.startsWith(src), plaza + path, { timeout: 15000 });
     await app('proxy.currentView = arg', 'characters');
     await updates(1).waitFor({ timeout: 15000 });
+    assert.equal(askedForum, plaza, 'the lookup asks the plaza the page embeds');
     assert.equal(await updates(1).textContent(), '1');
     assert.equal(await page.locator('[data-rph-card-updates]').count(), 2, 'one button in the phone actions and one in the computer actions');
     assert.equal(asked.length, 1);
@@ -112,14 +118,14 @@ try {
     assert.equal(await rows.first().locator('.rph-ui-row-main > div').first().textContent(), '夕');
     assert.equal(await rows.first().locator('.rph-ui-muted').textContent(), '万相广场 11月20日更新');
     await rows.first().getByRole('button', { name: '更新' }).click();
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/a1?t='), null, { timeout: 15000 });
+    await plazaOpens('/card/a1?t=');
     assert.equal(await app('return proxy.currentView'), 'square');
     await page.locator('.rph-ui-overlay').waitFor({ state: 'detached', timeout: 5000 }); // 列表随广场打开而关闭
     console.log('PASS the list checks again, and the update button opens the card inside the embedded plaza');
 
     // 在广场里点「导入」：广场把卡片 PNG 发给 RPH，等它回导入结果。
     const plazaImport = async (requestId) => {
-        const matches = item => item.url().startsWith('https://rphforum.zeabur.app/card/a1');
+        const matches = item => item.url().startsWith(plaza + '/card/a1');
         const frame = page.frames().find(matches) || await page.waitForEvent('framenavigated', { predicate: matches });
         await frame.waitForLoadState('domcontentloaded');
         return frame.evaluate(({ requestId, bytes }) => new Promise((resolve) => {
@@ -210,8 +216,8 @@ try {
     assert.deepEqual(await page.evaluate(() => window.RPHubStorage.getScopedStoredValue('branches', 'xi')), { branches: [{ id: 'branch-1', name: '分支' }] });
     await closeList();
     await app('proxy.currentView = arg', 'square');
-    await app('proxy.squareUrl = arg', 'https://rphforum.zeabur.app/card/a1?t=local-test');
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/a1?t='));
+    await app('proxy.squareUrl = arg', plaza + '/card/a1?t=local-test');
+    await plazaOpens('/card/a1?t=');
     console.log('PASS selected local update survives reload and rollback preserves chat, branches and status values');
 
     const checksBeforeSecondImport = asked.length;
@@ -311,7 +317,7 @@ try {
     await note.filter({ hasText: '有新版本' }).waitFor({ timeout: 15000 });
     assert.equal(await rows.count(), 2, 'the other same-name plaza card is offered too');
     await rows.nth(1).getByRole('button', { name: '更新' }).click();
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/a1?t='), null, { timeout: 15000 });
+    await plazaOpens('/card/a1?t=');
     const copyImport = plazaImport('update-copy');
     await choose.waitFor();
     await choose.getByRole('button', { name: '更新', exact: true }).click();
@@ -328,7 +334,7 @@ try {
     await note.filter({ hasText: '请选择' }).waitFor({ timeout: 15000 });
     await rows.first().getByRole('button', { name: '选择' }).click();
     await rows.first().getByRole('button', { name: '更新' }).click();
-    await page.waitForFunction(() => document.querySelector('iframe')?.getAttribute('src')?.startsWith('https://rphforum.zeabur.app/card/e1?t='), null, { timeout: 15000 });
+    await plazaOpens('/card/e1?t=');
     console.log('PASS a re-uploaded plaza card can be picked by hand and updated');
     assert.deepEqual(errors, []);
 } finally {

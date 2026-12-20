@@ -95,7 +95,7 @@ await ctx.persistence.track('import', async () => {
 
 ### `ctx.appDb`
 
-`get(key)` 返回 `RPHubDB/store` 中一个键的 Promise 结果；`keys(prefix)` 返回只读 key cursor
+`get(key)` 返回 `RPHubDB/store` 中一个键的 Promise 结果（聊天这类被官方拆成小块存的键，返回拼好的完整内容）；`keys(prefix)` 返回只读 key cursor
 扫描得到的字符串数组，只扫键、不读值。数据库没有任何写入口。内部键格式没有稳定性保证，
 不要解析键名来承载业务逻辑，也不要读取或修改 `rp_hub_settings` 等同步协议数据。
 

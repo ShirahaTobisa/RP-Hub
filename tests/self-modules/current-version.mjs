@@ -128,6 +128,10 @@ try {
     const candidateApi = await contracts();
     assert.ok(candidateApi.RPHubUI.includes('openLogViewer'), 'old run-log plugins must find the built-in viewer');
     candidateApi.RPHubUI = candidateApi.RPHubUI.filter(name => name !== 'openLogViewer');
+    // 存储对象直接接管角色卡以后，上传前检查 app.js 补丁的两个接口没用了，换成恢复备份用的 commitRestored。
+    assert.ok(candidateApi.RPHubCharStore.includes('commitRestored'), 'official restore needs the split-store commit');
+    candidateApi.RPHubCharStore = candidateApi.RPHubCharStore.filter(name => name !== 'commitRestored');
+    api.RPHubCharStore = api.RPHubCharStore.filter(name => !['assertPushAllowed', 'getPatchAuditStatus'].includes(name));
     assert.deepEqual(candidateApi, api, 'all existing published browser API names must stay compatible');
     assert.deepEqual(await snapshot(), before, 'opening the candidate must not rewrite current cards/chats/images');
     assert.equal(await image(), originalImage);

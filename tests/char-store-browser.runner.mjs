@@ -98,7 +98,7 @@ const address = server.address();
 const baseUrl = `http://127.0.0.1:${address.port}/tests/char-store-browser.html`;
 
 try {
-    for (const mode of ['main', 'unpatched', 'fetch-failure', 'large-record']) {
+    for (const mode of ['main', 'large-record']) {
         const profileDirectory = await mkdtemp(resolve(tmpdir(), `rph-char-store-${mode}-`));
         try {
             const html = await runChrome(`${baseUrl}?mode=${mode}`, profileDirectory);

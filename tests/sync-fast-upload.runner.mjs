@@ -251,6 +251,35 @@ try {
     const cleared = fastResult(await push(pageA, 'fast'));
     console.log(`PASS a cleared store: ${cleared.rebuilt}/${cleared.total} chunks, ${await matchesFullScan(pageA)}`);
 
+    // 6b. 官方 2.0.7 起聊天按小块存（键是 [聊天键, 序号]），删聊天按范围删：只记成那几条、那一段，不当整个表改过，照样快速上传。
+    await write(pageA, [
+        [['rp_hub_chat_role-array', 0], { version: 1, length: 1 }],
+        [['rp_hub_chat_role-array', 1], [message(1, 5)]],
+        [['rp_hub_chat_role-gone', 0], { version: 1, length: 2 }],
+        [['rp_hub_chat_role-gone', 1], [message(2, 5)]],
+        [['rp_hub_chat_role-gone', 2], [message(3, 5)]]
+    ]);
+    fastResult(await push(pageA, 'fast'));
+    await write(pageA, [[['rp_hub_chat_role-array', 0], { version: 2, length: 2 }], [['rp_hub_chat_role-array', 2], [message(4, 5)]]]);
+    await pageA.evaluate(async () => {
+        const db = await fixture.db();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction('store', 'readwrite');
+            tx.objectStore('store').delete(IDBKeyRange.bound(['rp_hub_chat_role-gone', 0], ['rp_hub_chat_role-gone', []], false, true));
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+        });
+        db.close();
+    });
+    assert.deepEqual((await dirtyState(pageA)).tokens.sort(), [
+        JSON.stringify(['RPHubDB', 'store', ['rp_hub_chat_role-array', 0]]),
+        JSON.stringify(['RPHubDB', 'store', ['rp_hub_chat_role-array', 2]]),
+        JSON.stringify(['RPHubDB', 'store', ['rp_hub_chat_role-gone', 0], ['rp_hub_chat_role-gone', []]])
+    ].sort(), 'array keys and a key-range delete are marked as themselves, not as the whole store');
+    const arrayKeys = fastResult(await push(pageA, 'fast'));
+    assert.ok(arrayKeys.rebuilt < arrayKeys.total, `only some chunks are rebuilt: ${arrayKeys.rebuilt}/${arrayKeys.total}`);
+    console.log(`PASS array keys and a key-range delete: ${arrayKeys.rebuilt}/${arrayKeys.total} chunks, ${await matchesFullScan(pageA)}`);
+
     // 7. 连着快速上传：布局来自上一次快速上传，照样只重做改过的。
     for (const round of [1, 2]) {
         await write(pageA, [[`rp_hub_chat_role-${round}`, [message(round, 9)]], [`rp_hub_character_round${round}`, { uuid: `round${round}` }]]);

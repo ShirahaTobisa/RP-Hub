@@ -15,7 +15,7 @@ let releaseSettings, page;
 try {
     page = await browser.newPage();
     page.on('pageerror', error => report.pageErrors.push(error.message));
-    await page.route('https://rphforum.zeabur.app/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>模拟广场</p>' }));
+    await page.route(/^https:\/\/rphforum\.(sta1n\.cn|zeabur\.app)\//, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>模拟广场</p>' }));
     await page.route('https://api.fish.audio/**', route => route.fulfill({ json: { items: [], total: 0 } }));
     const generated = new Set();
     await page.route('**/api/rp-image?**', route => {

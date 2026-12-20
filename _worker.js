@@ -2346,6 +2346,18 @@ function getRollbackManifestPrevious(manifest) {
     return hasCurrentAppPatchRevision(previous) ? previous : null;
 }
 
+// 官方 2.0.7 起聊天只存改动的小块，更早的版本读不全、再一保存就把聊天弄乱：用上 2.0.7 以后不能换回更早的版本。
+const usesPagedChats = (tag) => compareReleaseVersions(normalizeVersionTag(tag), '2.0.7') >= 0;
+
+// 站点正在用的官方版本：站内更新过就是那一版，否则是部署包自带的。
+const getActiveAppTag = async (current, env) => (hasCurrentAppPatchRevision(current) ? current.upstreamTag : getBundledAppVersion(env));
+
+function blockAppDowngrade(fromTag, toTag) {
+    return usesPagedChats(fromTag) && !usesPagedChats(toTag)
+        ? error(`官方 2.0.7 起换了聊天的存法，更早的版本读不全聊天，不能换回 ${normalizeVersionTag(toTag)}。`, 409, { code: 'RP_HUB_APP_DOWNGRADE_BLOCKED' })
+        : null;
+}
+
 function getStoredVersionRef(version) {
     return typeof version?.upstreamTag === 'string' && version.upstreamTag
         ? version.upstreamTag
@@ -2809,6 +2821,8 @@ async function handleAppUpdateApply(bucket, body = {}, env, ctx) {
     const current = getManifestCurrent(applied);
     const previous = getManifestPrevious(applied);
     const currentPatchCompatible = hasCurrentAppPatchRevision(current);
+    const downgrade = blockAppDowngrade(await getActiveAppTag(current, env), latest.tag);
+    if (downgrade) return downgrade;
     const mirrorBase = getAppUpdateMirrorBase(env);
     const currentVersionRef = mirrorBase
         ? (typeof current?.upstreamSha === 'string' ? current.upstreamSha : '')
@@ -3004,6 +3018,8 @@ async function handleAppUpdateRollback(bucket) {
             code: 'RP_HUB_APP_ROLLBACK_PATCH_MISMATCH'
         });
     }
+    const downgrade = blockAppDowngrade(current?.upstreamTag, previous.upstreamTag);
+    if (downgrade) return downgrade;
 
     const manifest = {
         upstreamRepo: UPSTREAM_REPO,
@@ -3233,12 +3249,23 @@ async function handleSelfUpdateStatus(env) {
     });
 }
 
+// 2026.12.11 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
+async function blockReleaseBeforePagedChats(env, tag) {
+    if (tag && compareReleaseVersions(tag, '2026.12.11') > 0) return null;
+    const { manifest } = await getAppliedAppUpdateManifestState(getBucket(env));
+    return usesPagedChats(await getActiveAppTag(getManifestCurrent(manifest), env))
+        ? error('站点已经在用官方 2.0.7，2026.12.11 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
+        : null;
+}
+
 async function handleSelfUpdateApply(request, env, body) {
     const target = await resolvePagesTarget(env, new URL(request.url).hostname);
     const { base, versions } = await fetchTestReleaseManifest(env);
     const tag = String(body.target || versions[0]?.tag || '');
     const version = versions.find((item) => item.tag === tag);
     if (!version) return error(`分发站没有测试版 ${tag || '（未指定）'}。`, 404);
+    const blocked = await blockReleaseBeforePagedChats(env, version.tag);
+    if (blocked) return blocked;
     const response = await fetchWithTimeout(base + version.bundle.path);
     if (!response.ok) return error(`下载更新包失败：HTTP ${response.status}`, 502);
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -3259,6 +3286,9 @@ async function handleSelfUpdateRollback(request, env) {
     const currentIndex = deployments.findIndex((item) => item.id === target.currentDeployment);
     const previous = deployments[currentIndex + 1];
     if (currentIndex < 0 || !previous) return error('没有可回退的上一版。', 409);
+    // 分发站部署和站内更新都把版本号写在部署说明里。
+    const blocked = await blockReleaseBeforePagedChats(env, previous.deployment_trigger?.metadata?.commit_message?.match(/RP-Hub 测试版 ([\d.]+)/)?.[1]);
+    if (blocked) return blocked;
     const result = await cfApi(`${projectPath}/deployments/${previous.id}/rollback`, target.token, { method: 'POST' });
     return json({ ok: true, deployment: { id: result.id, url: result.url } });
 }
@@ -3304,7 +3334,8 @@ async function handleFeedback(request, env) {
     return json({ ok: true, counted: true });
 }
 // ---- 万相广场（官方卡片站）没开跨域，页面查不到它的卡片，由本站代查：按卡名搜公开的卡，只回同名卡的编号和时间 ----
-const FORUM_BASE = 'https://rphforum.zeabur.app';
+// 官方 2.0.7 起广场换到新域名，2.0.6 还在旧域名：页面带上它用的那个，不在这里的一律查新域名。
+const FORUM_ORIGINS = ['https://rphforum.sta1n.cn', 'https://rphforum.zeabur.app'];
 const FORUM_ZONES = ['reviewed', 'unreviewed'];
 const FORUM_MAX_CARDS = 5;
 
@@ -3314,9 +3345,9 @@ function parseForumTime(value) {
     return Date.parse(/z$|[+-]\d\d:?\d\d$/i.test(text) ? text : text.replace(' ', 'T') + 'Z') || 0;
 }
 
-async function searchForumCards(name, zone) {
+async function searchForumCards(forum, name, zone) {
     const params = new URLSearchParams({ q: name, zone, limit: '10' });
-    const response = await fetch(`${FORUM_BASE}/api/cards?${params}`, { signal: AbortSignal.timeout(8000), redirect: 'manual' });
+    const response = await fetch(`${forum}/api/cards?${params}`, { signal: AbortSignal.timeout(8000), redirect: 'manual' });
     if (!response.ok) throw new Error('万相广场暂时不可用');
     const cards = await response.json();
     return Array.isArray(cards) ? cards.filter((card) => String(card?.name || '').trim() === name) : [];
@@ -3325,11 +3356,12 @@ async function searchForumCards(name, zone) {
 // same：广场上这张卡的简介和作者备注和本机的一样，同名卡不止一张时靠它认出是哪张。
 async function handleForumCards(body) {
     const cards = Array.isArray(body.cards) ? body.cards.slice(0, FORUM_MAX_CARDS) : [];
+    const forum = FORUM_ORIGINS.includes(body.forum) ? body.forum : FORUM_ORIGINS[0];
     const results = await Promise.all(cards.map(async (card) => {
         const name = String(card?.name || '').trim();
         if (!name) return [];
         try {
-            const found = (await Promise.all(FORUM_ZONES.map((zone) => searchForumCards(name, zone)))).flat();
+            const found = (await Promise.all(FORUM_ZONES.map((zone) => searchForumCards(forum, name, zone)))).flat();
             return found.map((item) => ({
                 id: String(item.id), createdAt: parseForumTime(item.created_at), updatedAt: parseForumTime(item.updated_at),
                 same: item.description === card.description && item.creator_notes === card.creatorNotes

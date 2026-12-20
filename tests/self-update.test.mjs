@@ -35,6 +35,7 @@ const calls = [];
 let accounts = [];
 let workersAllowed = true;
 const namespaces = [];
+const previousDeployment = { id: 'dep-previous' };
 const ok = (result) => Response.json({ success: true, result });
 globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
@@ -68,7 +69,7 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (path === '/pages/assets/upload' || path === '/pages/assets/upsert-hashes') return ok(true);
     if (path === '/accounts/acc-1/pages/projects/rph/deployments' && init.method === 'POST') return ok({ id: 'dep-new', url: 'https://dep-new.rph-8me.pages.dev' });
-    if (path === '/accounts/acc-1/pages/projects/rph/deployments') return ok([{ id: 'dep-newer' }, { id: 'dep-current' }, { id: 'dep-previous' }]);
+    if (path === '/accounts/acc-1/pages/projects/rph/deployments') return ok([{ id: 'dep-newer' }, { id: 'dep-current' }, previousDeployment]);
     if (path === '/accounts/acc-1/pages/projects/rph/deployments/dep-previous/rollback') return ok({ id: 'dep-previous', url: 'https://dep-previous.rph-8me.pages.dev' });
     return Response.json({ success: false, errors: [{ message: `unexpected ${path}` }] }, { status: 404 });
 };
@@ -150,6 +151,24 @@ calls.length = 0;
 result = await call('self-update-rollback', { ...baseEnv, CF_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: 'acc-1' });
 assert.deepEqual(result.body, { ok: true, deployment: { id: 'dep-previous', url: 'https://dep-previous.rph-8me.pages.dev' } });
 console.log('PASS rollback switches to the deployment before the current one');
+
+// 站点已经在用官方 2.0.7：2026.12.11 及更早的测试版读不全它存的数据，换不回去；认不出版本的部署也按旧的算。
+const paged = { ...baseEnv, CF_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: 'acc-1', ASSETS: { fetch: async () => new Response('/* RP-Hub v2.0.7 */') } };
+calls.length = 0;
+result = await call('self-update-apply', paged);
+assert.equal(result.status, 409);
+assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
+result = await call('self-update-rollback', paged);
+assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
+previousDeployment.deployment_trigger = { metadata: { commit_message: 'RP-Hub 测试版 2026.12.11（站内更新）' } };
+result = await call('self-update-rollback', paged);
+assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
+assert.ok(!cfCalls().some((item) => item.init.method === 'POST'), 'a blocked downgrade must not deploy or roll back');
+previousDeployment.deployment_trigger.metadata.commit_message = 'RP-Hub 测试版 2026.12.20（分发站一键部署）';
+result = await call('self-update-rollback', paged);
+assert.equal(result.body.ok, true);
+delete previousDeployment.deployment_trigger;
+console.log('PASS a site on official 2.0.7 cannot switch or roll back to a test release from before it');
 
 // 发布包带后台生成服务时：令牌有权限就建 Worker 并绑到站点，没有权限就带回原因，都不挡更新。
 const chatJobs = { name: 'rp-hub-chat-jobs', binding: 'RP_CHAT_JOBS', className: 'ChatJob', compatibilityDate: '2026-07-15',

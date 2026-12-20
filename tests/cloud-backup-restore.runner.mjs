@@ -13,10 +13,13 @@ if (!fs.existsSync(cloudBackupFile)) {
     console.log(`SKIP upstream at ${defaultUpstream} has no cloud backup (2.0.4+)`);
     process.exit(0);
 }
-// 真文件要能打上补丁（核心测试只用缩写的片段）。
+// 真文件要能打上补丁（核心测试只用缩写的片段）。2.0.7 起角色卡读写不改写（两个数都是 0），只有更早的版本要数对。
 const patched = patchRpHubCloudBackupJs(fs.readFileSync(cloudBackupFile, 'utf8'), { version: 'fixture' });
-assert.equal(patched.report.detected.characterLoad, 3);
-assert.equal(patched.report.detected.characterSave, 1);
+const routed = 'unroutedCharacterAccess' in patched.report.detected;
+if (!routed) {
+    assert.equal(patched.report.detected.characterLoad, 3);
+    assert.equal(patched.report.detected.characterSave, 1);
+}
 
 const apiBase = fs.readFileSync(path.join(defaultUpstream, 'index.html'), 'utf8')
     .match(/<meta name="rphub-update-api" content="([^"]+)"/)[1].replace(/\/+$/, '');
@@ -131,10 +134,21 @@ try {
 
     await page.getByRole('button', { name: '下载备份' }).click();
     await page.locator('input[placeholder="XXXX-XXXX-XXXX-XXXX"]').fill(KEY);
-    await page.evaluate(() => { window.__beforeRestore = true; });
+    // 恢复存完到页面刷新还有 1.5 秒，页面的自动保存可能正好落在这中间：这里照它的路子把恢复前的角色卡再存一次，不能盖掉刚恢复的。
+    await page.evaluate(async (isRouted) => {
+        window.__beforeRestore = true;
+        const stale = await window.RPHubCharStore.loadAll();
+        const timer = setInterval(async () => {
+            if (!document.body.innerText.includes('恢复完成')) return;
+            clearInterval(timer);
+            await (isRouted ? window.RPHubStorage.setStoredValue('characters', stale) : window.RPHubCharStore.saveAll(stale));
+            sessionStorage.setItem('stale-save', 'sent');
+        }, 20);
+    }, routed);
     await page.getByRole('button', { name: '开始下载' }).click();
     // 恢复完成后上游自己刷新页面。
     await page.waitForFunction(() => !window.__beforeRestore && document.querySelector('#app')?.__vue_app__, null, { timeout: 60000 });
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('stale-save')), 'sent', '恢复后那次旧角色卡的保存没有发出去');
 
     const after = await readStore(page, ['rp_hub_character_index', 'rp_hub_character_char-a', 'rp_hub_character_char-b', 'rp_hub_character_char-c',
         'rp_hub_chat_char-a', 'rp_hub_chat_char-b', 'rp_hub_chat_char-b__branch__x1', 'rp_hub_chat_char-c', 'rp_hub_characters']);

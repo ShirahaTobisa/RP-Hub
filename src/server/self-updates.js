@@ -141,12 +141,23 @@ async function handleSelfUpdateStatus(env) {
     });
 }
 
+// 2026.12.11 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
+async function blockReleaseBeforePagedChats(env, tag) {
+    if (tag && compareReleaseVersions(tag, '2026.12.11') > 0) return null;
+    const { manifest } = await getAppliedAppUpdateManifestState(getBucket(env));
+    return usesPagedChats(await getActiveAppTag(getManifestCurrent(manifest), env))
+        ? error('站点已经在用官方 2.0.7，2026.12.11 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
+        : null;
+}
+
 async function handleSelfUpdateApply(request, env, body) {
     const target = await resolvePagesTarget(env, new URL(request.url).hostname);
     const { base, versions } = await fetchTestReleaseManifest(env);
     const tag = String(body.target || versions[0]?.tag || '');
     const version = versions.find((item) => item.tag === tag);
     if (!version) return error(`分发站没有测试版 ${tag || '（未指定）'}。`, 404);
+    const blocked = await blockReleaseBeforePagedChats(env, version.tag);
+    if (blocked) return blocked;
     const response = await fetchWithTimeout(base + version.bundle.path);
     if (!response.ok) return error(`下载更新包失败：HTTP ${response.status}`, 502);
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -167,6 +178,9 @@ async function handleSelfUpdateRollback(request, env) {
     const currentIndex = deployments.findIndex((item) => item.id === target.currentDeployment);
     const previous = deployments[currentIndex + 1];
     if (currentIndex < 0 || !previous) return error('没有可回退的上一版。', 409);
+    // 分发站部署和站内更新都把版本号写在部署说明里。
+    const blocked = await blockReleaseBeforePagedChats(env, previous.deployment_trigger?.metadata?.commit_message?.match(/RP-Hub 测试版 ([\d.]+)/)?.[1]);
+    if (blocked) return blocked;
     const result = await cfApi(`${projectPath}/deployments/${previous.id}/rollback`, target.token, { method: 'POST' });
     return json({ ok: true, deployment: { id: result.id, url: result.url } });
 }

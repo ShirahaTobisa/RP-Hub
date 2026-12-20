@@ -201,10 +201,6 @@
 
         try {
             updateProgress(8, '正在保存本地数据…');
-            if (!globalThis.RPHubCharStore || typeof globalThis.RPHubCharStore.assertPushAllowed !== 'function') {
-                throw new Error('页面未完整加载，请刷新后重试。');
-            }
-            await globalThis.RPHubCharStore.assertPushAllowed();
             await flushAppState();
 
             // 整理途中本地数据被改了（第二遍生成的分片和第一遍对不上）就重新来一次；已经在后台上传时不再自动重来

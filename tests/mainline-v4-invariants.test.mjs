@@ -40,7 +40,7 @@ const stableWorkerSegments = [
     ['sync CAS/history/GC core', 'function getChunkLength', 'function buildRemoteInfo', '249EB45190B0DB34C3BFB46D3467AE217E1E2F4A60C5CF592FBFAC49DF8DEC53'],
     ['pull-json-part handler', 'async function handlePullJsonPart', 'async function handleUploadCreate', 'C15F56C6C6AB3C7473072619DB44813C9DCDA0088FCB50776382218A7C6A8689'],
     ['upload-part handler', 'async function handleUploadPart', 'async function handleUploadComplete', '2A8595FE8B1E36F8C24D67C300A169ECB722D572A4D729CC96910FE496A68EED'],
-    ['app-update implementation', 'function buildGitHubHeaders', 'async function handleJsonApi', 'FC0665E27673E9F33A021E49969F71C8CBA5FBBC5D39FC76AB943BB15D2C7BF5']
+    ['app-update implementation', 'function buildGitHubHeaders', 'async function handleJsonApi', 'B6363253AA41C8A8406C7C78498296A1ED82DA52D6A320831A262933A8C3B424']
 ];
 
 for (const [label, startMarker, endMarker, expectedHash] of stableWorkerSegments) {

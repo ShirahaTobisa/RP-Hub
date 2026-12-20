@@ -31,7 +31,6 @@ assert.match(source, /event\.preventDefault\(\)/);
 assert.match(source, /tx\.onabort = \(\) => reject\(firstError/);
 assert.match(source, /RPH_R2_FLUSH_PERSISTENCE !== 'function'/);
 assert.doesNotMatch(source, /manualSave\(\)/);
-assert.match(source, /RPHubCharStore\.assertPushAllowed\(\)/);
 assert.match(source, /读取本地数据库 \$\{dbName\} 失败。/);
 assert.doesNotMatch(source, /console\.warn\('\[RP Sync\] Failed to read IndexedDB:/);
 assert.match(source, /conflictAttempt < 4/);
@@ -46,12 +45,9 @@ assert.match(source, /data-action="app-update-apply"/);
 assert.match(source, /data-action="app-update-rollback"/);
 
 const pullBody = source.slice(source.indexOf('async function performPullSync()'), source.indexOf('async function performPushSync('));
-assert.doesNotMatch(pullBody, /flushAppState|RPH_R2_FLUSH_PERSISTENCE|assertPushAllowed/);
+assert.doesNotMatch(pullBody, /flushAppState|RPH_R2_FLUSH_PERSISTENCE/);
 assert.match(pullBody, /location\.reload\(\)/);
 
-const pushBody = source.slice(source.indexOf('async function performPushSync('), source.indexOf('function attachEvents()'));
-assert.ok(pushBody.indexOf('RPHubCharStore.assertPushAllowed()') < pushBody.indexOf('flushAppState()'),
-    'push must reject an unpatched app before flushing it');
 assert.match(source, /async function\* iterateSnapshotUnits\(bounds = \{\}\)/);
 assert.match(source, /class SnapshotChunkWriter/);
 assert.match(source, /async function\* iterateSnapshotChunks\(stats, profile = 'cdc', bounds = \{\}\)/);

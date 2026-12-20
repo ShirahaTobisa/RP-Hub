@@ -1,6 +1,6 @@
 // 功能参考 MyRP v1.24.5（作者 chenyifeiai）。扩展字段沿用 MyRP 的聊天文件格式。
 RPHubSDK.register({
-    id: 'chat-state', name: '聊天完整导入导出', version: '1.0.1', requiresApi: 10, hooks: true,
+    id: 'chat-state', name: '聊天完整导入导出', version: '1.0.2', requiresApi: 10, hooks: true,
     init(ctx) {
         'use strict';
         const clone = value => JSON.parse(JSON.stringify(value));
@@ -116,14 +116,21 @@ RPHubSDK.register({
                 await call('saveStoryBranchesForCharacter', char, { activeBranchId: active, branches });
                 await call('saveCharactersNow');
                 await storage.setStoredValue('global_ui_templates', templates.filter(template => kind(template) === 'global'));
-                await call('loadStoryBranchesForCharacter', char);
-                call('selectStoryBranchNode', active);
-                call('resetChatRenderWindow');
-                const messages = byId.get(active).messages;
-                ctx.app.set('chatHistory', messages.length ? call('prepareLoadedChatHistoryForDisplay', messages) : call('createInitialChatHistory', char));
-                await call('loadCharacterMemories', scope(char.uuid, active));
-                call('loadGlobalUiTemplateRuntimeForCharacter', char);
-                call('clearStoryBranchTransientContext');
+                if (ctx.hooks.has('loadStoryBranchesForCharacter')) {
+                    await call('loadStoryBranchesForCharacter', char);
+                    call('selectStoryBranchNode', active);
+                    call('resetChatRenderWindow');
+                    const messages = byId.get(active).messages;
+                    ctx.app.set('chatHistory', messages.length ? call('prepareLoadedChatHistoryForDisplay', messages) : call('createInitialChatHistory', char));
+                    await call('loadCharacterMemories', scope(char.uuid, active));
+                    call('loadGlobalUiTemplateRuntimeForCharacter', char);
+                    call('clearStoryBranchTransientContext');
+                } else {
+                    // 官方 2.0.7 删了上面那个函数：先清掉当前角色，再让官方按刚写好的存档重新打开（分支、聊天、记忆、状态栏一起读）
+                    const index = ctx.app.get('currentCharacterIndex');
+                    call('clearCurrentCharacterData');
+                    await call('selectCharacter', index, false, { silent: true });
+                }
                 ctx.app.set('currentView', 'chat');
                 await call('scrollChatToBottom');
                 ctx.ui.toast(`已导入 ${branches.length} 个分支，恢复记忆和状态栏数值`, { kind: 'success' });

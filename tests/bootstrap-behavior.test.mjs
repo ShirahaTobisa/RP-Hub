@@ -862,7 +862,6 @@ async function testLargeStreamingRoundTrip() {
     let reloadScheduled = 0;
     globalThis.__bootstrapIterateSnapshotProfiles = [];
     globalThis.__bootstrapStagingOpenCalls = 0;
-    globalThis.RPHubCharStore = { async assertPushAllowed() {} };
     globalThis.RPH_R2_FLUSH_PERSISTENCE = async () => {};
 
     globalThis.fetch = async (input, init = {}) => {
@@ -1090,25 +1089,8 @@ async function testBridgeAndPullIsolation() {
     api.state.reloadPending = false;
 }
 
-async function testPushSelfCheckAndConflictWorkflow() {
-    let bridgeCalls = 0;
-    let networkCalls = 0;
-    delete globalThis.RPHubCharStore;
-    globalThis.RPH_R2_FLUSH_PERSISTENCE = async () => { bridgeCalls += 1; };
+async function testPushConflictWorkflow() {
     const nativeFetch = globalThis.fetch;
-    globalThis.fetch = async () => {
-        networkCalls += 1;
-        throw new Error('network must not run before self-check');
-    };
-    try {
-        await api.pushToServer();
-    } finally {
-        globalThis.fetch = nativeFetch;
-    }
-    assertEqual(bridgeCalls, 0, 'push called bridge after unavailable self-check');
-    assertEqual(networkCalls, 0, 'push accessed network after unavailable self-check');
-    assert(/页面未完整加载/.test(api.state.statusText), 'unavailable self-check did not block push');
-
     await deleteRPHubDatabase();
     await seedRecords([
         ['rp_hub_character_card-a', { uuid: 'card-a', name: 'A' }],
@@ -1124,9 +1106,6 @@ async function testPushSelfCheckAndConflictWorkflow() {
     let completeCount = 0;
     globalThis.__bootstrapScanProfiles = [];
     globalThis.__bootstrapIterateSnapshotProfiles = [];
-    globalThis.RPHubCharStore = {
-        async assertPushAllowed() { events.push('self-check'); }
-    };
     globalThis.RPH_R2_FLUSH_PERSISTENCE = async () => { events.push('bridge'); };
     globalThis.fetch = async (input, init) => {
         const url = new URL(String(input), location.href);
@@ -1178,12 +1157,12 @@ async function testPushSelfCheckAndConflictWorkflow() {
 
     // 要传的分片第一次就存进本机暂存并传上去了：冲突重试时不再重新生成，也不再重传已经传成功的分片（服务器上已经有了）。
     assertDeepEqual(events, [
-        'self-check', 'bridge', 'pull-manifest',
+        'bridge', 'pull-manifest',
         'upload-create', 'upload-part', 'upload-complete',
         'upload-create', 'upload-complete',
         'upload-create', 'upload-complete',
         'upload-create', 'upload-complete', 'pull-manifest'
-    ], 'push did not run self-check first or retry the complete workflow');
+    ], 'push did not flush first or retry the complete workflow');
     assertDeepEqual(globalThis.__bootstrapScanProfiles, ['cdc'],
         'push performed more than one manifest scan before upload');
     assertEqual(globalThis.__bootstrapIterateSnapshotProfiles.length, 2,
@@ -1228,7 +1207,18 @@ async function testExternalizedStorageAssignmentGate() {
         setScopedStoredValue: writeMethod('setScopedStoredValue'),
         deleteStoredValue: writeMethod('deleteStoredValue'),
         deleteScopedStoredValue: writeMethod('deleteScopedStoredValue'),
-        deleteStorageKeys: writeMethod('deleteStorageKeys')
+        deleteStorageKeys: writeMethod('deleteStorageKeys'),
+        setStoredValues: writeMethod('setStoredValues'),
+        saveUsageRecord: writeMethod('saveUsageRecord'),
+        getStoredValue: writeMethod('getStoredValue'),
+        prepareListSave(...args) {
+            methodCalls.push({ name: 'prepareListSave', args, thisValue: this });
+            return writeMethod('listWrite');
+        },
+        createRestore() {
+            methodCalls.push({ name: 'createRestore', args: [], thisValue: this });
+            return { marker: 'restore-session', commit: writeMethod('restoreCommit') };
+        }
     };
     Object.defineProperty(originalStorage, 'hiddenReadPath', {
         enumerable: false,
@@ -1311,6 +1301,121 @@ async function testExternalizedStorageAssignmentGate() {
     assertEqual(methodCalls.at(-1).args[1], deleteKeys,
         'deleteStorageKeys did not replay the original keys argument');
 
+    const batchValues = { settings: { batch: 1 } };
+    const usageRecord = { model: 'usage-model', tokens: 3 };
+    const listItems = [{ id: 'message-1' }];
+    globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS = true;
+    const batchStart = methodCalls.length;
+    const listWrite = wrapped.prepareListSave('chat', 'card-a', listItems);
+    assertEqual(methodCalls.length, batchStart + 1, 'prepareListSave was not called through during restore');
+    assertEqual(methodCalls[batchStart].name, 'prepareListSave', 'prepareListSave was not called through during restore');
+    assertEqual(methodCalls[batchStart].thisValue, originalStorage,
+        'prepareListSave did not bind this to the original storage object');
+    assertEqual(methodCalls[batchStart].args[2], listItems, 'prepareListSave arguments changed');
+    const batchWrites = [
+        wrapped.setStoredValues(batchValues),
+        wrapped.saveUsageRecord(usageRecord),
+        listWrite('list-flush')
+    ];
+    await Promise.resolve();
+    assertEqual(methodCalls.length, batchStart + 1, 'batch, usage or list write ran directly during restore');
+    delete globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS;
+    await api.releaseDeferredPersistenceWrites();
+    await Promise.all(batchWrites);
+    const batchCalls = methodCalls.slice(batchStart + 1);
+    assertDeepEqual(batchCalls.map((entry) => entry.name), ['setStoredValues', 'saveUsageRecord', 'listWrite'],
+        'batch, usage and list writes were not replayed in queue order');
+    assertDeepEqual(batchCalls[0].args, [batchValues], 'setStoredValues did not replay its values');
+    assertEqual(batchCalls[1].args[0], usageRecord, 'saveUsageRecord did not replay the original record');
+    assertDeepEqual(batchCalls[2].args, ['list-flush'], 'prepared list write did not replay its arguments');
+
+    const nativeCharStore = globalThis.RPHubCharStore;
+    let commitRestoredError = null;
+    globalThis.RPHubCharStore = {
+        async loadAll() {
+            methodCalls.push({ name: 'loadAll', args: [] });
+            return [{ uuid: 'loaded-card' }];
+        },
+        async saveAll(list) {
+            methodCalls.push({ name: 'saveAll', args: [list] });
+        },
+        async commitRestored(list, restore) {
+            methodCalls.push({ name: 'commitRestored', args: [list] });
+            if (commitRestoredError) throw commitRestoredError;
+            await restore.commit('restore-mark');
+        }
+    };
+    try {
+        const cards = [{ uuid: 'card-a' }];
+        const routeStart = methodCalls.length;
+        assertDeepEqual(await wrapped.getStoredValue('characters'), [{ uuid: 'loaded-card' }],
+            'getStoredValue(characters) was not routed to RPHubCharStore.loadAll');
+        assertEqual(await wrapped.getStoredValue('settings'), 'getStoredValue',
+            'getStoredValue for other keys was not passed through');
+        await wrapped.setStoredValue('characters', cards);
+        await wrapped.setStoredValues({ characters: cards, settings: { batch: 2 } });
+        await wrapped.setStoredValues({ settings: { batch: 3 } });
+        const routeCalls = methodCalls.slice(routeStart);
+        assertDeepEqual(routeCalls.map((entry) => entry.name), [
+            'loadAll', 'getStoredValue', 'saveAll', 'saveAll', 'setStoredValues', 'setStoredValues'
+        ], 'characters were not routed to RPHubCharStore before the remaining keys');
+        assertDeepEqual(routeCalls[1].args, ['settings'], 'getStoredValue passed through the wrong key');
+        assertEqual(routeCalls[2].args[0], cards, 'setStoredValue(characters) did not save the given list');
+        assertEqual(routeCalls[3].args[0], cards, 'setStoredValues did not save its characters list');
+        assertDeepEqual(routeCalls[4].args, [{ settings: { batch: 2 } }],
+            'setStoredValues did not pass only the remaining keys to the original method');
+        assertDeepEqual(routeCalls[5].args, [{ settings: { batch: 3 } }],
+            'setStoredValues without characters was not passed through');
+
+        const failedStart = methodCalls.length;
+        const failedRestore = wrapped.createRestore();
+        assertEqual(failedRestore.marker, 'restore-session', 'createRestore lost the original restore session fields');
+        commitRestoredError = new Error('card commit failed');
+        const commitError = await captureRejection(failedRestore.commit(cards), 'failed restore commit');
+        assertEqual(commitError, commitRestoredError, 'failed restore commit error was swallowed or rewritten');
+        commitRestoredError = null;
+        await wrapped.setStoredValue('characters', cards);
+        assertDeepEqual(methodCalls.slice(failedStart).map((entry) => entry.name), ['createRestore', 'commitRestored', 'saveAll'],
+            'a failed restore commit stopped later character saves');
+
+        const deferredRestore = wrapped.createRestore();
+        const deferredCards = [{ uuid: 'deferred-card' }];
+        globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS = true;
+        const deferredStart = methodCalls.length;
+        const deferredCommit = deferredRestore.commit(deferredCards);
+        await Promise.resolve();
+        assertEqual(methodCalls.length, deferredStart, 'restore commit ran directly during restore');
+        delete globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS;
+        await api.releaseDeferredPersistenceWrites();
+        await deferredCommit;
+        const deferredCalls = methodCalls.slice(deferredStart);
+        assertDeepEqual(deferredCalls.map((entry) => entry.name), ['commitRestored', 'restoreCommit'],
+            'deferred restore commit was not replayed');
+        assertEqual(deferredCalls[0].args[0], deferredCards, 'deferred restore commit lost its character list');
+        assertDeepEqual(deferredCalls[1].args, ['restore-mark'],
+            'commitRestored did not receive the original restore commit');
+
+        const committedStart = methodCalls.length;
+        await wrapped.setStoredValue('characters', cards);
+        await wrapped.setStoredValues({ characters: cards, settings: { batch: 4 } });
+        const committedCalls = methodCalls.slice(committedStart);
+        assertDeepEqual(committedCalls.map((entry) => entry.name), ['setStoredValues'],
+            'characters were saved again after a committed restore');
+        assertDeepEqual(committedCalls[0].args, [{ settings: { batch: 4 } }],
+            'remaining keys were not passed through after a committed restore');
+
+        // 官方读存档失败时调 pauseWrites：之后页面里的角色卡不再写进分卡存储，官方自己那层也照样停。
+        window.RPHubStorage = { ...originalStorage, pauseWrites: writeMethod('pauseWrites') };
+        const pausedStart = methodCalls.length;
+        window.RPHubStorage.pauseWrites();
+        await window.RPHubStorage.setStoredValue('characters', cards);
+        await window.RPHubStorage.setStoredValues({ characters: cards, settings: { batch: 5 } });
+        assertDeepEqual(methodCalls.slice(pausedStart).map((entry) => entry.name), ['pauseWrites', 'setStoredValues'],
+            'characters were saved after the page paused writes, or the official pause was skipped');
+    } finally {
+        globalThis.RPHubCharStore = nativeCharStore;
+    }
+
     const nativeDefer = globalThis.RPH_R2_DEFER_PERSISTENCE_WRITE;
     delete globalThis.RPH_R2_DEFER_PERSISTENCE_WRITE;
     globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS = true;
@@ -1327,6 +1432,11 @@ async function testExternalizedStorageAssignmentGate() {
     assert(window.RPHubStorage !== wrapped, 'a repeated RPHubStorage assignment reused the old wrapper');
     assertEqual(window.RPHubStorage.marker, 'second-assignment',
         'a repeated RPHubStorage assignment did not wrap the new value');
+
+    window.RPHubStorage = { setStoredValue: writeMethod('setStoredValue') };
+    for (const methodName of ['getStoredValue', 'setStoredValues', 'saveUsageRecord', 'prepareListSave', 'createRestore']) {
+        assert(!(methodName in window.RPHubStorage), `wrapped RPHubStorage gained a missing method: ${methodName}`);
+    }
 
     await deleteRPHubDatabase();
     globalThis.Vue = {};
@@ -1594,7 +1704,7 @@ async function run() {
     globalThis.__bootstrapTestPhase = 'bridge and pull isolation';
     await testBridgeAndPullIsolation();
     globalThis.__bootstrapTestPhase = 'push conflict workflow';
-    await testPushSelfCheckAndConflictWorkflow();
+    await testPushConflictWorkflow();
     globalThis.__bootstrapTestPhase = '1.8.1 externalized storage gate';
     await testExternalizedStorageAssignmentGate();
     globalThis.__bootstrapTestPhase = 'deferred pull writes';

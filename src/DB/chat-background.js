@@ -441,10 +441,15 @@
                         result = await request({ ...requestOptions, onUsage(usage, metrics) {
                             const key = 'rph-background-' + generation.record.job?.id;
                             const ledger = ctx.app.get('tokenUsageHistory');
-                            if (ledger?.some(item => item.id === key)) return;
+                            // 旧数据是把这条记录的 id 改成任务记号，一并认
+                            if (ledger?.some(item => item.rphJob === key || item.id === key)) return;
                             onUsage?.(usage, metrics);
-                            // 原生记账先添加条目，再异步存盘；沿用同一条记录，重载回放能认出它。
-                            if (ledger?.[0]) ledger[0].id = key;
+                            // 给原生刚记的这条打上任务记号，重载回放能认出它。官方 2.0.7 起每条用量按 id 单独存盘，
+                            // 所以不改 id，带着记号补存一次（更早的版本没有这个方法，记号跟着下一次整表保存）。
+                            if (ledger?.[0]) {
+                                ledger[0].rphJob = key;
+                                window.RPHubStorage?.saveUsageRecord?.(ledger[0])?.catch(console.error);
+                            }
                         } });
                     } catch (error) {
                         generation.failed = true;

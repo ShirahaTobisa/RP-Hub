@@ -39,11 +39,19 @@ assert.deepEqual(results[0], [
 assert.equal(results[1], null, 'a card whose search failed comes back as null');
 assert.deepEqual(results[2], [], 'an empty name is not searched');
 const searched = requests.filter((url) => url.searchParams.get('q') === '夕');
-assert.deepEqual(searched.map((url) => url.origin + url.pathname), ['https://rphforum.zeabur.app/api/cards', 'https://rphforum.zeabur.app/api/cards']);
+assert.deepEqual(searched.map((url) => url.origin + url.pathname), ['https://rphforum.sta1n.cn/api/cards', 'https://rphforum.sta1n.cn/api/cards']);
 assert.deepEqual(searched.map((url) => url.searchParams.get('zone')).sort(), ['reviewed', 'unreviewed']);
 assert.ok(searched.every((url) => url.searchParams.get('limit') === '10'));
 assert.ok(!requests.some((url) => url.searchParams.get('q') === '三'), 'cards past the first five are not searched');
 console.log('PASS forum-cards searches both zones by exact name, parses both time formats and isolates failures');
+
+// 官方 2.0.6 的广场在旧域名：页面带上旧域名就查旧域名；带别的地址一律查新域名。
+for (const [origin, expected] of [['https://rphforum.zeabur.app', 'https://rphforum.zeabur.app'], ['https://evil.example', 'https://rphforum.sta1n.cn']]) {
+    const from = requests.length;
+    assert.equal((await call({ action: 'forum-cards', forum: origin, cards: [{ name: '夕' }] })).status, 200);
+    assert.deepEqual([...new Set(requests.slice(from).map((url) => url.origin))], [expected]);
+}
+console.log('PASS forum-cards asks the plaza the page uses, and only the official ones');
 
 const before = requests.length;
 const denied = await call({ action: 'forum-cards', cards: [{ name: '夕' }] }, { RP_SYNC_R2: bucket, RP_SYNC_PASSWORD: 'secret' });

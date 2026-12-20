@@ -1,7 +1,6 @@
     // ---- 万相广场的卡有新版本：打开角色卡管理时自动查（每天最多一次），点右上角的「检查更新」马上查全部，
     // 点卡片上的「检查更新」只查那一张（认不出对应广场上哪张时自己选）；
     // 点「更新」在内嵌的万相广场打开那张卡，在那里点「导入」就原地换成新版，聊天记录不动 ----
-    const FORUM_BASE = 'https://rphforum.zeabur.app';
     const CARD_UPDATES_KEY = 'rp_hub_card_updates_v1';
     const CARD_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
     // 本机和广场的时钟可能差几分钟：导入前后 10 分钟内的改动不算更新。
@@ -72,9 +71,14 @@
         return before.find((card) => card.same) || (before.length === 1 ? before[0] : undefined);
     }
 
+    // 万相广场的地址跟着官方页面走（2.0.6 和 2.0.7 的域名不一样）；页面上没有广场时用新域名。
+    function forumOrigin() {
+        try { return new URL(getVueProxy()?.squareUrl).origin; } catch (_) { return 'https://rphforum.sta1n.cn'; }
+    }
+
     // 广场没开跨域，由本站代查同名的卡；每张卡的结果是同名卡的列表，查不到那张时是 null。
     async function searchForumCards(chars) {
-        const { results } = await postSync({ action: 'forum-cards', cards: chars.map((char) => (
+        const { results } = await postSync({ action: 'forum-cards', forum: forumOrigin(), cards: chars.map((char) => (
             { name: char.name, description: char.description, creatorNotes: char.creator_notes })) },
         { retryCount: 0, keepPasswordOnAuthError: true });
         return results || [];
@@ -120,7 +124,7 @@
     // 在 RP-Hub 内嵌的万相广场里打开这张卡；离开广场之前在那里导入同名的卡，就原地更新这张卡。
     // 页面上没有万相广场时开新标签页，只能手动导入。
     async function openCardUpdate(char, id) {
-        const url = `${FORUM_BASE}/card/${encodeURIComponent(id)}`;
+        const url = `${forumOrigin()}/card/${encodeURIComponent(id)}`;
         const proxy = getVueProxy();
         if (!proxy || !('squareUrl' in proxy)) return void window.open(url, '_blank', 'noopener');
         if (proxy.currentView !== 'square') {
@@ -338,7 +342,7 @@
     window.addEventListener('message', (event) => {
         const target = pendingCardUpdate;
         const { type, requestId, buffer } = event.data || {};
-        if (!target || type !== 'RPH_FORUM_IMPORT_CARD' || event.origin !== FORUM_BASE) return;
+        if (!target || type !== 'RPH_FORUM_IMPORT_CARD' || event.origin !== forumOrigin()) return;
         if (![...document.querySelectorAll('iframe')].some((frame) => frame.contentWindow === event.source)) return;
         if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId) || !(buffer instanceof ArrayBuffer)) return;
         let data;
