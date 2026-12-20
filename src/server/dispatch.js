@@ -11,8 +11,8 @@ async function handleJsonApi(request, env, ctx) {
 
     const bucket = getBucket(env);
     const actions = {
-        'pull-manifest': () => handleStatus(bucket, true),
-        status: () => handleStatus(bucket, false),
+        'pull-manifest': () => handleStatus(bucket, true, body),
+        status: () => handleStatus(bucket, false, body),
         'pull-json-part': () => handlePullJsonPart(bucket, body),
         'fork-page': () => handleForkPage(bucket, body),
         'fork-packs': () => handleForkPacks(bucket, body),
@@ -20,9 +20,9 @@ async function handleJsonApi(request, env, ctx) {
         'upload-create': () => handleUploadCreate(bucket, body),
         'upload-complete': () => handleUploadComplete(bucket, body, ctx),
         'app-update-versions': () => handleAppUpdateVersions(bucket, env, body),
-        'app-update-check': () => handleAppUpdateCheck(bucket, env),
+        'app-update-check': () => handleAppUpdateCheck(bucket, env, body),
         'app-update-apply': () => handleAppUpdateApply(bucket, body, env, ctx),
-        'app-update-rollback': () => handleAppUpdateRollback(bucket),
+        'app-update-rollback': () => handleAppUpdateRollback(bucket, body),
         'self-update-status': () => handleSelfUpdateStatus(env),
         'self-update-apply': () => handleSelfUpdateApply(request, env, body),
         'self-update-rollback': () => handleSelfUpdateRollback(request, env),

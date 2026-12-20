@@ -602,6 +602,77 @@ async function testImageTokenAuthAndProviderMismatch() {
     }
 }
 
+async function testConcurrentImageGeneration() {
+    // 两个独立加载的 Worker 只共享 R2。先挂起第一个上游请求，确认第二个请求已经遇到占用中的任务。
+    for (const scenario of ['success', 'stuck-release', 'failure', 'expired']) {
+        const bucket = new FakeR2();
+        const env = makeEnv(bucket, { password: PASSWORD });
+        const url = imageRequestUrl({ tag: scenario });
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const waiting = Promise.withResolvers();
+        const takeover = Promise.withResolvers();
+        const finish = Promise.withResolvers();
+        const tokens = [];
+        const fetchImage = async input => {
+            tokens.push(new URL(input).searchParams.get('token'));
+            if (tokens.length === 1) {
+                started.resolve();
+                await release.promise;
+                if (scenario === 'failure') return new Response('failed', { status: 503 });
+            } else if (scenario === 'expired') {
+                takeover.resolve();
+                await finish.promise;
+            }
+            return new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } });
+        };
+        const [first, second] = await Promise.all([loadWorker(fetchImage), loadWorker(fetchImage)]);
+        const render = (worker, options) => worker.fetch(imageGenerationRequest(url, options), env, new WaitUntilContext());
+        const a = render(first);
+        await started.promise;
+        const [jobKey] = bucket.keys('rp-images/_generating/');
+        assert.ok(jobKey, 'the task must be registered before calling the provider');
+        if (scenario === 'stuck-release') bucket.delete = async () => { throw new Error('storage unavailable'); };
+        const job = bucket.record(jobKey);
+        const stored = JSON.stringify({ ...job, bytes: new TextDecoder().decode(job.bytes) });
+        assert.ok(!stored.includes(CLIENT_IMAGE_TOKEN) && !stored.includes(PASSWORD), 'job data must not contain credentials');
+        assert.equal((await render(second, { password: null })).status, 401);
+        assert.equal((await render(second, { token: 'STA1N-mismatch' })).status, 409);
+        assert.equal(bucket.putCalls.length, 1, 'unauthorized requests must not join or take over a task');
+        const head = bucket.head.bind(bucket);
+        bucket.head = async key => {
+            if (key === jobKey) waiting.resolve();
+            return head(key);
+        };
+        if (scenario === 'expired') job.uploaded = 0;
+        const b = render(second, { token: null });
+        await waiting.promise;
+        if (scenario === 'expired') {
+            await takeover.promise;
+            assert.notEqual(bucket.record(jobKey).etag, job.etag);
+            release.resolve();
+            assert.equal((await a).status, 504);
+            assert.ok(bucket.has(jobKey), 'the expired worker must not remove its successor');
+            assert.equal(bucket.keys(IMAGE_PREFIX).length, 0, 'the expired worker must not publish a stale image');
+            finish.resolve();
+        } else {
+            assert.deepEqual(tokens, [CLIENT_IMAGE_TOKEN]);
+            release.resolve();
+            const response = await a;
+            assert.equal(response.status, scenario === 'failure' ? 503 : 200);
+            if (scenario !== 'failure') assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PNG_BYTES);
+        }
+        const result = await b;
+        assert.equal(result.status, 200);
+        assert.deepEqual(new Uint8Array(await result.arrayBuffer()), PNG_BYTES);
+        const reused = scenario === 'success' || scenario === 'stuck-release';
+        assert.equal(result.headers.get('x-rp-image-cache'), reused ? 'HIT' : 'MISS');
+        assert.deepEqual(tokens, reused ? [CLIENT_IMAGE_TOKEN] : [CLIENT_IMAGE_TOKEN, SERVER_IMAGE_TOKEN]);
+        assert.equal(bucket.putCalls.filter(call => call.key.startsWith(IMAGE_PREFIX)).length, 1);
+        assert.equal(bucket.has(jobKey), scenario === 'stuck-release');
+    }
+}
+
 async function testCharacterNameDeletionTargetsNameKeys() {
     const bucket = new FakeR2();
     const upstream = createUpstream();
@@ -803,6 +874,7 @@ async function testReviewFixes() {
 await testNameKeyCompatibilityAndAliases();
 await testThumbnailAuthDeleteAndTombstonePrecedence();
 await testImageTokenAuthAndProviderMismatch();
+await testConcurrentImageGeneration();
 await testCharacterNameDeletionTargetsNameKeys();
 await testProviderFailuresAndHeadMiss();
 await testRouteIsolationAndUpdateOverlayRemainsMainlineBehavior();

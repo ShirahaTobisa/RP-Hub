@@ -80,7 +80,7 @@ async function push(baseline, batch = 4, noChange = false, memory = false) {
             await new Promise(resolve => setTimeout(resolve, 20));
             if (typeof init.body !== 'string') { uploadedBytes += init.body.byteLength; return Response.json({ ok: true }); }
             const body = JSON.parse(init.body);
-            if (body.action === 'pull-manifest') return Response.json({ ok: true, remote });
+            if (body.action === 'pull-manifest' || body.action === 'status') return Response.json({ ok: true, remote });
             if (body.action === 'upload-create') { target = body; return Response.json({ ok: true, previousVersion: 0, missingIndices: body.chunkManifest.map(c => c.index) }); }
             if (body.action === 'upload-complete') { remote = { ...target, version: 1 }; return Response.json({ ok: true, version: 1 }); }
             throw new Error(body.action);

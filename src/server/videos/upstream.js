@@ -934,22 +934,6 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             state(env).storage = null;
         }
 
-        let hasPoster = false;
-        if (job.has_poster) {
-            hasPoster = Boolean((await bucket.head(keys.poster))?.size);
-            if (!hasPoster) {
-                try {
-                    const poster = await fetchH3Media(baseUrl, cardCode, id, 'poster');
-                    await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
-                    state(env).storage = null;
-                    hasPoster = true;
-                } catch (error) {
-                    // H3 有时在任务仍可下载时清掉预览图。
-                    if (!(error instanceof H3ApiError && error.status === 404)) throw error;
-                }
-            }
-        }
-
         const storedCtx = extraCharacter ? null : await readH3Context(bucket, id);
         const characterName = cleanH3Character(extraCharacter || storedCtx?.characterName || '');
         const meta = {
@@ -960,10 +944,11 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             width: job.width,
             height: job.height,
             seconds: job.seconds,
-            hasPoster,
+            hasPoster: false,
+            ...(job.has_poster ? { posterPending: true } : {}),
             videoKey: keys.video,
             videoBytes: (await bucket.head(keys.video))?.size ?? null,
-            posterKey: hasPoster ? keys.poster : null,
+            posterKey: null,
             createdAt: job.created_at.slice(0, 128) || new Date().toISOString(),
             persistedAt: new Date().toISOString()
         };
@@ -974,12 +959,58 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
         if (written) state(env).storage = null;
         return written ? meta : (await readH3Meta(bucket, id)) ?? meta;
     } finally {
-        // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
-        if (await isH3Deleted(bucket, id)) {
-            await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+        await checkH3DeleteAfterWrite(env, id);
+    }
+}
+
+// 其他实例也可能在删除之后才写完。保留墓碑并回收迟到的写入。
+async function checkH3DeleteAfterWrite(env, id) {
+    const bucket = env.RP_SYNC_R2;
+    if (await isH3Deleted(bucket, id)) {
+        const keys = h3Keys(id);
+        await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+        state(env).storage = null;
+        throw h3Deleted();
+    }
+}
+
+async function persistH3Poster(env, base, card, saved) {
+    if (!saved?.posterPending || !base || !card) return;
+    const bucket = env.RP_SYNC_R2;
+    const id = saved.h3JobId;
+    const keys = h3Keys(id);
+    const current = await bucket.get(keys.meta);
+    if (!current) return;
+    const meta = await readJson(current, 65536);
+    if (meta.h3JobId !== id || !meta.posterPending || await isH3Deleted(bucket, id)) return;
+    try {
+        if (!(await bucket.head(keys.poster))?.size) {
+            let poster;
+            try {
+                poster = await fetchH3Media(base, card, id, 'poster');
+            } catch (error) {
+                if (error instanceof H3ApiError && (error.code !== 'h3_upstream_error' || error.status < 500)) return;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                if (await isH3Deleted(bucket, id)) return;
+                poster = await fetchH3Media(base, card, id, 'poster');
+            }
+            if (await isH3Deleted(bucket, id)) {
+                await poster.body?.cancel();
+                return;
+            }
+            await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
             state(env).storage = null;
-            throw h3Deleted();
         }
+        delete meta.posterPending;
+        meta.hasPoster = true;
+        meta.posterKey = keys.poster;
+        await bucket.put(keys.meta, serializeH3Meta(meta), {
+            httpMetadata: { contentType: 'application/json; charset=utf-8' },
+            customMetadata: { archivedAt: String(current.uploaded.getTime()) },
+            onlyIf: { etagMatches: current.etag }
+        });
+    } finally {
+        await checkH3DeleteAfterWrite(env, id);
     }
 }
 
@@ -1022,7 +1053,7 @@ async function listH3Library(bucket, options = {}) {
             const id = match[1];
             if (match[2] === 'deleted') deletedIds.add(id);
             else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
-            else if (object.size) metaIds.set(id, new Date(object.uploaded || 0).getTime());
+            else if (object.size) metaIds.set(id, Number(object.customMetadata?.archivedAt) || new Date(object.uploaded || 0).getTime());
         }
         if (!listed.truncated || !listed.cursor) { listCursor = null; break; }
         listCursor = listed.cursor;
@@ -1337,8 +1368,9 @@ async function h3ReadJob(env, ctx, base, card, id) {
         }
         throw error;
     }
-    if (bucket && !meta && job.status === 'done' && job.has_video) {
-        background(ctx, persistH3Job(env, base, card, job));
+    if (bucket && job.status === 'done' && job.has_video) {
+        if (!meta) background(ctx, persistH3Job(env, base, card, job).then(saved => persistH3Poster(env, base, card, saved)));
+        else if (meta.posterPending && job.has_poster) background(ctx, persistH3Poster(env, base, card, meta));
     }
     return h3JobDetails(job, meta);
 }
@@ -1642,11 +1674,16 @@ async function h3(request, env, ctx, url) {
                 if (!bucket) return errorReply(400, 'r2_disabled', '未绑定 R2 存储桶');
                 if (await isH3Deleted(bucket, id)) throw h3Deleted();
                 const saved = await readH3Meta(bucket, id);
-                if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                if (saved) {
+                    if (saved.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, saved));
+                    return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                }
                 const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
+                const meta = await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''));
+                if (meta.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, meta));
+                return reply(h3JobDetails(job, meta));
             }
             if (method === 'DELETE' && !action) {
                 await deleteH3JobEverywhere(env, base, runtimeCard, id);

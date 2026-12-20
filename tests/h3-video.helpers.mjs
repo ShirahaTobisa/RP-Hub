@@ -20,7 +20,7 @@ export class MemoryBucket {
         const bytes = range ? record.bytes.subarray(range.offset, range.offset + range.length) : record.bytes;
         return {
             key, size: record.bytes.byteLength, etag: record.etag, httpEtag: '"' + record.etag + '"', uploaded: record.uploaded,
-            httpMetadata: record.httpMetadata, body: new Blob([bytes]).stream(), text: async () => new TextDecoder().decode(bytes)
+            httpMetadata: record.httpMetadata, customMetadata: record.customMetadata, body: new Blob([bytes]).stream(), text: async () => new TextDecoder().decode(bytes)
         };
     }
     async head(key) { const object = this.view(key, this.records.get(key)); if (object) delete object.body; return object; }
@@ -30,16 +30,18 @@ export class MemoryBucket {
         return this.view(key, record, options.range);
     }
     async put(key, value, options = {}) {
-        if (options.onlyIf?.etagDoesNotMatch === '*' && this.records.has(key)) { await bytesOf(value); return null; }
-        const record = { bytes: await bytesOf(value), etag: 'e' + (this.records.size + 1) + Date.now(), uploaded: new Date(), httpMetadata: options.httpMetadata };
+        const bytes = await bytesOf(value);
+        if (options.onlyIf?.etagDoesNotMatch === '*' && this.records.has(key)) return null;
+        if (options.onlyIf?.etagMatches && this.records.get(key)?.etag !== options.onlyIf.etagMatches) return null;
+        const record = { bytes, etag: crypto.randomUUID(), uploaded: new Date(), httpMetadata: options.httpMetadata, customMetadata: options.customMetadata };
         this.records.set(key, record);
         return this.view(key, record);
     }
     async delete(keys) { for (const key of [].concat(keys)) this.records.delete(key); }
-    async list({ prefix = '', cursor, limit = 1000 } = {}) {
+    async list({ prefix = '', cursor, limit = 1000, include = [] } = {}) {
         const keys = [...this.records.keys()].filter((key) => key.startsWith(prefix) && (!cursor || key > cursor)).sort();
         const page = keys.slice(0, limit);
-        return { objects: page.map((key) => ({ key, size: this.records.get(key).bytes.byteLength, uploaded: this.records.get(key).uploaded })), truncated: keys.length > limit, cursor: keys.length > limit ? page.at(-1) : undefined };
+        return { objects: page.map((key) => ({ key, size: this.records.get(key).bytes.byteLength, uploaded: this.records.get(key).uploaded, customMetadata: include.includes('customMetadata') ? this.records.get(key).customMetadata : undefined })), truncated: keys.length > limit, cursor: keys.length > limit ? page.at(-1) : undefined };
     }
 }
 

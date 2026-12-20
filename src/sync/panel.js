@@ -293,24 +293,29 @@
 
     async function rollbackAppUpdate() {
         if (state.syncing) return;
-
-        const confirmed = await openInlineConfirm({
-            title: '回退上一版',
-            message: '程序将回退到上一版，云同步数据不受影响。',
-            confirmText: '回退',
-            variant: 'danger'
-        });
-        if (!confirmed) return;
-
         state.syncing = true;
         updateButtonState();
         openModal();
         setActionButtonsDisabled(true);
 
         try {
+            updateProgress(10, '正在读取可回退的版本…');
+            const { expectedSlot, targetSlot, targetTag, expectedEtag } = await postSync({ action: 'app-update-check', localOnly: true });
+            if (!targetSlot || typeof expectedSlot !== 'string') throw new Error('请刷新页面后再回退程序。');
+            const confirmed = await openInlineConfirm({
+                title: '回退上一版',
+                message: `程序将回退到 ${targetTag}，云同步数据不受影响。`,
+                confirmText: '回退',
+                variant: 'danger'
+            });
+            if (!confirmed) {
+                updateProgress(0, '已取消回退。');
+                setActionButtonsDisabled(false);
+                return;
+            }
             await flushAppState();
             updateProgress(20, '正在回退…');
-            const result = await postSync({ action: 'app-update-rollback' }, {
+            const result = await postSync({ action: 'app-update-rollback', expectedSlot, targetSlot, expectedEtag }, {
                 timeoutMs: 120_000,
                 retryCount: 1
             });

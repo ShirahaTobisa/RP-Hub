@@ -6,10 +6,8 @@ async function readR2JsonObject(bucket, key) {
     const object = await bucket.get(key);
     if (!object) return { object: null, value: null };
     try {
-        return {
-            object,
-            value: JSON.parse(await object.text())
-        };
+        const text = await object.text();
+        return { object, text, value: JSON.parse(text) };
     } catch (err) {
         throw new Error('云端数据已损坏。');
     }
@@ -67,7 +65,7 @@ function normalizeSnapshotMetadata(value) {
     return metadata;
 }
 
-function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes') {
+function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes', firstIndex = 0) {
     if (!Array.isArray(manifest) || manifest.length === 0 || manifest.length > MAX_CHUNK_COUNT) return null;
 
     let byteOffset = 0;
@@ -77,7 +75,7 @@ function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes') {
         const length = Number(item?.length);
         const key = typeof item?.key === 'string' ? item.key : createChunkKey(checksum, encoding);
 
-        if (!Number.isInteger(chunkIndex) || chunkIndex !== index) throw new Error('数据格式不正确。');
+        if (!Number.isInteger(chunkIndex) || chunkIndex !== index + firstIndex) throw new Error('数据格式不正确。');
         if (!/^[a-f0-9]{64}$/i.test(checksum)) throw new Error('数据格式不正确。');
         if (!Number.isInteger(length) || length <= 0 || length > MAX_PART_BYTES) throw new Error('数据格式不正确。');
         if (key !== createChunkKey(checksum, encoding)) throw new Error('数据格式不正确。');
@@ -183,8 +181,9 @@ async function getManifestState(bucket) {
     return {
         manifest: normalizeManifest(state.value),
         rawManifest: state.value,
+        text: state.text,
         object: state.object,
-        etag: typeof state.object?.etag === 'string' ? state.object.etag : '',
+        etag: state.object?.etag || state.object?.httpEtag?.replace(/^"|"$/g, '') || '',
         httpEtag: typeof state.object?.httpEtag === 'string' ? state.object.httpEtag : ''
     };
 }
@@ -261,8 +260,61 @@ function collectReferencedChunkKeys(currentManifest, historyManifests) {
     return referencedKeys;
 }
 
+const CHUNK_GC_PREFIX = `${R2_PREFIX}/chunk-gc/`;
+const CHUNK_GC_WINDOW_MS = 5 * 60 * 1000;
+
+// R2 的批量删除只认键名。回收先登记，再复查候选对象。提交先检查登记，再核对分片。
+// 这样，提交之前已经开始的删除会挡住提交，之后才开始的删除会看到新上传的时间。
+async function chunkCleanupPending(bucket) {
+    const jobs = await listR2Objects(bucket, CHUNK_GC_PREFIX);
+    const expired = jobs.filter(job => new Date(job.uploaded).getTime() < Date.now() - CHUNK_GC_WINDOW_MS);
+    if (expired.length) await deleteR2Objects(bucket, expired.map(job => job.key));
+    return jobs.length !== expired.length;
+}
+
+async function readChunkInventory(bucket, keys) {
+    if (!keys.size) return new Map();
+    const objects = keys.size <= MAX_PULL_CHUNKS && typeof bucket.head === 'function'
+        ? await Promise.all([...keys].map(key => bucket.head(key)))
+        : await listR2Objects(bucket, `${CHUNK_PREFIX}/`);
+    return new Map(objects.filter(object => object && keys.has(object.key)).map(object => [object.key, object]));
+}
+
+async function missingChunkIndices(bucket, chunks, previous) {
+    const unique = new Map();
+    for (const chunk of chunks) if (!unique.has(chunk.key)) unique.set(chunk.key, chunk);
+    const objects = await readChunkInventory(bucket, new Set(unique.keys()));
+    const retained = new Set(previous?.chunkManifest.map(chunk => chunk.key));
+    // 中断太久的上传必须重新写入未被当前清单保护的旧块，避免它被同时开始的回收选中。
+    const cutoff = Date.now() - CHUNK_GC_GRACE_MS / 2;
+    const missing = [];
+    for (const [key, chunk] of unique) {
+        const object = objects.get(key);
+        if (!object || (!retained.has(key) && !(new Date(object.uploaded).getTime() >= cutoff))) missing.push(chunk.index);
+    }
+    return missing;
+}
+
+async function protectedTestBackups(bucket, currentManifest) {
+    const { object, value: legacy } = await readR2JsonObject(bucket, TEST_ROOT_BACKUP_KEY);
+    const backups = [];
+    if (object) {
+        const manifest = normalizeManifest(legacy);
+        if (!manifest) throw new Error('迁移备份清单无效，暂缓清理。');
+        backups.push(manifest);
+    }
+    const checksum = currentManifest.testBackup;
+    if (checksum && checksum !== legacy?.checksum) {
+        const manifest = normalizeManifest(await readR2Json(bucket, testBackupKey(checksum)));
+        if (!manifest || manifest.checksum !== checksum) throw new Error('迁移备份清单缺失，暂缓清理。');
+        backups.push(manifest);
+    }
+    return backups;
+}
+
 async function cleanupUnusedChunks(bucket, currentManifest, historyManifests) {
-    const referencedKeys = collectReferencedChunkKeys(currentManifest, historyManifests);
+    const backups = await protectedTestBackups(bucket, currentManifest);
+    const referencedKeys = collectReferencedChunkKeys(currentManifest, [...historyManifests, ...backups]);
     const storedObjects = await listR2Objects(bucket, `${CHUNK_PREFIX}/`);
     const cutoff = Date.now() - CHUNK_GC_GRACE_MS;
     const staleKeys = storedObjects
@@ -281,7 +333,19 @@ async function cleanupUnusedChunks(bucket, currentManifest, historyManifests) {
         })
         .slice(0, CHUNK_GC_MAX_DELETE)
         .map((object) => object.key);
-    if (staleKeys.length > 0) await deleteR2Objects(bucket, staleKeys);
+    if (!staleKeys.length) return;
+    const marker = CHUNK_GC_PREFIX + crypto.randomUUID();
+    const started = Date.now();
+    await bucket.put(marker, '1');
+    try {
+        const latest = await getManifest(bucket);
+        if (latest?.version !== currentManifest.version || latest?.checksum !== currentManifest.checksum) return;
+        const objects = await readChunkInventory(bucket, new Set(staleKeys));
+        const unused = staleKeys.filter(key => new Date(objects.get(key)?.uploaded).getTime() < cutoff);
+        if (Date.now() - started < CHUNK_GC_WINDOW_MS / 2) await deleteR2Objects(bucket, unused);
+    } finally {
+        await bucket.delete(marker);
+    }
 }
 
 async function maintainCommittedManifest(bucket, manifest) {
@@ -333,10 +397,34 @@ function readForkRoot(value) {
     return { version, checksum, updatedAt, totalBytes, packCount, entryCount, pageCount, pageRoot, bloomChecksum, snapshotFormat, schemaVersion };
 }
 
-async function handleStatus(bucket, includeChunkManifest = false) {
-    const { manifest, rawManifest } = await getManifestState(bucket);
+async function handleStatus(bucket, includeChunkManifest = false, body = {}) {
+    // 摘要与根清单在一次条件写入中发布。老清单、魔改版和同内容补传仍读取完整清单。
+    if (!includeChunkManifest && typeof bucket.head === 'function') {
+        const head = await bucket.head(MANIFEST_KEY);
+        if (!head) return json({ ok: true, remote: null, rootEtag: '' });
+        if (head.customMetadata?.summary && head.etag) {
+            const summary = JSON.parse(head.customMetadata.summary);
+            if (summary.checksum !== body.verifyChecksum) return json({ ok: true, remote: summary, rootEtag: head.etag });
+        }
+    }
+    const { manifest, rawManifest, text, etag, object } = await getManifestState(bucket);
     const fork = manifest ? null : readForkRoot(rawManifest);
-    return json({ ok: true, remote: manifest ? buildRemoteInfo(manifest, includeChunkManifest) : null, ...(fork ? { fork } : {}) });
+    const remote = manifest ? buildRemoteInfo(manifest, includeChunkManifest) : null;
+    if (remote && includeChunkManifest && body.ranges && etag && object.customMetadata?.ranges === '1') {
+        // 本版写入的数组由扁平对象组成，键、校验码和数字都是 ASCII。末尾偏移包含分隔符。
+        const marker = '"chunkManifest":[';
+        let offset = text.indexOf(marker) + marker.length;
+        remote.offsets = rawManifest.chunkManifest.map(() => {
+            const start = offset;
+            offset = text.indexOf('}', start) + 2;
+            return start;
+        });
+        remote.offsets.push(offset);
+        remote.etag = etag;
+    }
+    const repair = manifest && body.verifyChecksum === manifest.checksum
+        ? await missingChunkIndices(bucket, manifest.chunkManifest, manifest) : [];
+    return json({ ok: true, remote, rootEtag: etag, ...(fork ? { fork } : {}), ...(repair.length ? { repair } : {}) });
 }
 
 async function handleForkPage(bucket, body) {
@@ -368,6 +456,10 @@ const FORK_BLOOM_BYTES = 32 * 1024;
 const FORK_PAGE_PACKS = 32;
 const FORK_EXPORT_MAX_PAGES = 1000;
 const TEST_ROOT_BACKUP_KEY = `${R2_PREFIX}/test-root-backup.json`;
+function testBackupKey(checksum) {
+    if (!/^[a-f0-9]{64}$/.test(checksum)) throw new Error('迁移备份标识无效。');
+    return `${R2_PREFIX}/test-backups/${checksum}.json`;
+}
 
 async function handleForkExportPack(request, bucket, url) {
     const checksum = url.searchParams.get('checksum') || '';
@@ -387,7 +479,8 @@ async function handleForkExportPack(request, bucket, url) {
 // 分页哈希链、布隆过滤器和根清单校验码都重算一遍，对得上才换上根清单；测试版的清单另存一份。
 async function handleForkExportCommit(bucket, body) {
     const state = await getManifestState(bucket);
-    if (!state.manifest || state.manifest.checksum !== body.expectedChecksum) return error('云端数据已更新，请重新转换。', 409);
+    if (!state.manifest || state.manifest.checksum !== body.expectedChecksum
+        || (body.expectedRoot !== undefined && body.expectedRoot !== state.etag)) return error('云端数据已更新，请重新转换。', 409);
     const pages = Array.isArray(body.pages) ? body.pages : [];
     if (pages.length > FORK_EXPORT_MAX_PAGES) return error('数据量超过上限，无法转换。');
     const packs = pages.flatMap((page) => (Array.isArray(page?.packs) ? page.packs : []));
@@ -418,31 +511,55 @@ async function handleForkExportCommit(bucket, body) {
     // 魔改版第一次见到这个桶时，会把当时的根清单记成“旧数据”跳过；先替它写好迁移标记，它就直接读这份根清单。
     await putJson(`${R2_PREFIX}/migration-v13.done`, { format: 'rp-sync-migration-v13', legacyEtag: null, createdAt: Date.now() },
         { onlyIf: { etagDoesNotMatch: '*' } });
-    await putJson(TEST_ROOT_BACKUP_KEY, state.rawManifest);
+    const alias = await bucket.head(TEST_ROOT_BACKUP_KEY);
+    const testBackup = state.manifest.checksum;
+    await putJson(testBackupKey(testBackup), state.rawManifest, { onlyIf: { etagDoesNotMatch: '*' } });
     const previousFork = (await readR2JsonObject(bucket, FORK_ROOT_BACKUP_KEY)).value;
     const version = (Number(previousFork?.version) || 0) + 1;
     const written = await putJson(MANIFEST_KEY, {
-        format: FORK_ROOT_FORMAT, version, checksum, updatedAt: Date.now(), totalBytes, packCount: packs.length, entryCount,
+        format: FORK_ROOT_FORMAT, version, checksum, testBackup, updatedAt: Date.now(), totalBytes, packCount: packs.length, entryCount,
         pageCount: pages.length, pageRoot, bloomChecksum, snapshotFormat: 'rp-sync-paged-jsonl-v4', schemaVersion: 13
     }, { onlyIf: { etagMatches: state.etag || state.httpEtag.replace(/^"|"$/g, '') } });
     if (!written) return error('云端数据已更新，请重新转换。', 409);
+    // 只有成功切换的请求可以更新旧版读取的固定文件。真正的备份已在切换前按校验码保存。
+    await putJson(TEST_ROOT_BACKUP_KEY, state.rawManifest, {
+        onlyIf: alias ? { etagMatches: alias.etag } : { etagDoesNotMatch: '*' }
+    }).catch(err => console.warn('[RP Sync] 未能刷新旧版迁移备份索引', err));
     return json({ ok: true, version });
 }
 
 async function handlePullJsonPart(bucket, body) {
-    const manifest = await getManifest(bucket);
-    if (!manifest) return error('云端暂无数据。', 404);
-
     const version = Number(body.version);
     const start = Number(body.start);
     const count = Number(body.count);
-    if (!Number.isInteger(version) || version !== manifest.version) return error('云端数据已更新，请重新下载。', 409);
-    if (!Number.isInteger(start) || start < 0 || !Number.isInteger(count) || count <= 0 || count > MAX_PULL_CHUNKS) {
+    if (!Number.isInteger(start) || start < 0 || start >= MAX_CHUNK_COUNT || !Number.isInteger(count) || count <= 0 || count > MAX_PULL_CHUNKS) {
         return error('请求参数无效。');
     }
-    if (start >= manifest.chunkCount || start + count > manifest.chunkCount) return error('请求参数无效。');
-
-    const selectedChunks = manifest.chunkManifest.slice(start, start + count);
+    let selectedChunks;
+    if (body.range) {
+        // 每批只读需要的清单字节。条件读取锁定同一次提交，不能用旧偏移读取新版本。
+        const { etag, offset, length } = body.range;
+        if (typeof etag !== 'string' || !etag || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_CHUNK_COUNT * 512
+            || !Number.isInteger(length) || length <= 0 || length > 512 * count) return error('请求参数无效。');
+        const object = await bucket.get(MANIFEST_KEY, { onlyIf: { etagMatches: etag }, range: { offset, length } });
+        if (!object || object.etag !== etag || object.customMetadata?.ranges !== '1'
+            || Number(object.customMetadata.version) !== version) return error('云端数据已更新，请重新下载。', 409);
+        const text = await object.text();
+        try {
+            const items = JSON.parse('[' + text + ']');
+            if (items.length !== count) throw new Error();
+            selectedChunks = normalizeChunkManifest(items, items.reduce((sum, chunk) => sum + chunk.length, 0),
+                chunkEncodingForSchema(Number(object.customMetadata.schema)), start);
+        } catch {
+            return error('分片范围无效，请重新下载。', 409);
+        }
+    } else {
+        const manifest = await getManifest(bucket);
+        if (!manifest) return error('云端暂无数据。', 404);
+        if (version !== manifest.version) return error('云端数据已更新，请重新下载。', 409);
+        if (start + count > manifest.chunkCount) return error('请求参数无效。');
+        selectedChunks = manifest.chunkManifest.slice(start, start + count);
+    }
     const byteLength = selectedChunks.reduce((sum, item) => sum + Number(item.byteLength || item.length || 0), 0);
     if (!Number.isFinite(byteLength) || byteLength <= 0) {
         return error('云端数据格式不正确。', 409);
@@ -513,10 +630,15 @@ async function handleUploadCreate(bucket, body) {
         return error('数据校验失败。');
     }
 
-    const current = await getManifest(bucket);
+    const state = await getManifestState(bucket);
+    const current = state.manifest;
     if (current?.checksum === checksum) {
-        return json({ ok: true, alreadyUpToDate: true, remote: buildRemoteInfo(current, true) });
+        const repair = await missingChunkIndices(bucket, current.chunkManifest, current);
+        if (!repair.length) return json({ ok: true, alreadyUpToDate: true, remote: buildRemoteInfo(current) });
+        return json({ ok: true, previousVersion: current.version, missingIndices: repair, repair: true });
     }
+    const conflict = checkUploadRoot(state, body);
+    if (conflict) return conflict;
 
     const currentChunkLookup = buildChunkLookup(current);
     const missingIndices = [];
@@ -544,6 +666,18 @@ async function handleUploadCreate(bucket, body) {
         reusableIndices,
         previousVersion: current?.version || 0
     });
+}
+
+function syncConflict() {
+    return error('云端数据已被其他设备更新，请先下载或确认覆盖。', 409, { code: 'RP_SYNC_CONFLICT' });
+}
+
+function checkUploadRoot(state, body) {
+    // 旧页面会在 409 后自动改用最新版重试。覆盖已有数据必须带上确认过的根，首次创建和同内容重传除外。
+    if (body.expectedRoot === undefined) {
+        return state.object ? error('页面版本过旧，请刷新后再上传。', 428, { code: 'RP_SYNC_REFRESH' }) : null;
+    }
+    return body.expectedRoot === state.etag ? null : syncConflict();
 }
 
 async function handleUploadPart(request, bucket, url) {
@@ -622,6 +756,15 @@ async function handleUploadComplete(bucket, body, ctx) {
 
     const manifestState = await getManifestState(bucket);
     const previous = manifestState.manifest;
+    const actualVersion = Number(previous?.version || 0);
+    if (previous?.checksum !== checksum) {
+        const conflict = checkUploadRoot(manifestState, body);
+        if (conflict) return conflict;
+        if (actualVersion !== expectedVersion) return syncConflict();
+    }
+    if (await chunkCleanupPending(bucket)) return error('云端正在清理旧分片，请稍后重试。', 503);
+    const missing = await missingChunkIndices(bucket, chunkManifest, previous);
+    if (missing.length) return error('云端分片不完整，请补传。', 409, { code: 'RP_SYNC_MISSING', missingIndices: missing });
     if (previous?.checksum === checksum) {
         return json({
             ok: true,
@@ -638,11 +781,7 @@ async function handleUploadComplete(bucket, body, ctx) {
         });
     }
 
-    const actualVersion = Number(previous?.version || 0);
-    if (actualVersion !== expectedVersion) {
-        return error('云端数据已被其他设备更新，请重试。', 409);
-    }
-
+    const testBackup = manifestState.rawManifest?.testBackup;
     const committedManifest = {
         version: actualVersion + 1,
         checksum,
@@ -653,6 +792,7 @@ async function handleUploadComplete(bucket, body, ctx) {
         chunkCount,
         chunkManifest,
         mode: 'r2-chunk-manifest-v1',
+        ...(/^[a-f0-9]{64}$/.test(testBackup) ? { testBackup } : {}),
         ...snapshotMetadata
     };
 
@@ -671,12 +811,17 @@ async function handleUploadComplete(bucket, body, ctx) {
         });
     }
 
+    const summary = JSON.stringify(buildRemoteInfo(committedManifest));
     const committedObject = await bucket.put(MANIFEST_KEY, JSON.stringify(committedManifest), {
         onlyIf,
+        customMetadata: {
+            ranges: '1', version: String(committedManifest.version), schema: String(snapshotMetadata.schemaVersion || 3),
+            ...(/^[\x20-\x7e]{1,800}$/.test(summary) ? { summary } : {})
+        },
         httpMetadata: { contentType: 'application/json; charset=utf-8' }
     });
     if (!committedObject) {
-        return error('云端数据已被其他设备更新，请重试。', 409);
+        return syncConflict();
     }
 
     scheduleManifestMaintenance(ctx, bucket, committedManifest);

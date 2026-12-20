@@ -83,13 +83,14 @@ const meta = {
     chunkSize: 2097152, chunkCount: 1, chunkManifest,
     checksum: sha256(JSON.stringify(['rp-sync-jsonl-v1', 4, 1, raw.length, chunkManifest.map((chunk) => [chunk.checksum, chunk.length])]))
 };
-const created = await api({ action: 'upload-create', ...meta });
+assert.equal((await api({ action: 'upload-create', ...meta })).status, 428);
+const created = await api({ action: 'upload-create', ...meta, expectedRoot: status.body.rootEtag });
 assert.equal(created.status, 200, JSON.stringify(created.body));
 const part = await call('https://rph.example/api/rp-sync?action=upload-part&index=0&partNumber=1', {
     method: 'POST', headers: { 'x-rp-sync-password': PASSWORD, 'x-rp-part-checksum': chunkManifest[0].checksum, 'x-rp-part-length': String(raw.length) }, body: raw
 });
 assert.equal(part.status, 200);
-const done = await api({ action: 'upload-complete', ...meta, expectedVersion: created.body.previousVersion });
+const done = await api({ action: 'upload-complete', ...meta, expectedVersion: created.body.previousVersion, expectedRoot: status.body.rootEtag });
 assert.equal(done.status, 200, JSON.stringify(done.body));
 await Promise.all(waits.splice(0));
 assert.deepEqual(JSON.parse(await (await bucket.get('rp-sync/main/fork-root-backup.json')).text()), root);
@@ -143,13 +144,36 @@ const commit = (patch = {}) => api({
     pages: [{ previousPageHash: '0'.repeat(64), pageHash, packs: [descriptor] }], bloom: bloom.toString('base64'), ...patch
 });
 const ours = JSON.parse(await (await bucket.get('rp-sync/main/manifest.json')).text());
+const beforeSwitch = (await api({ action: 'status' })).body.rootEtag;
+const oldChunkKey = ours.chunkManifest[0].key;
+store.get(oldChunkKey).uploaded = new Date(Date.now() - 25 * 3600000);
 assert.equal((await commit({ expectedChecksum: 'e'.repeat(64) })).status, 409);
 assert.equal((await commit({ pages: [{ previousPageHash: '0'.repeat(64), pageHash: 'a'.repeat(64), packs: [descriptor] }] })).status, 400);
 assert.equal((await commit({ checksum: 'b'.repeat(64) })).status, 400);
 assert.equal((await commit({ bloom: 'AAAA' })).status, 400);
 assert.equal(JSON.parse(await (await bucket.get('rp-sync/main/manifest.json')).text()).checksum, meta.checksum, 'refused commits leave the cloud as it was');
+// 旧请求在最后的条件写入前停下，另一请求先完成转换。旧请求不能覆盖成功的备份。
+const put = bucket.put;
+const ready = Promise.withResolvers(), resume = Promise.withResolvers();
+let held = false;
+bucket.put = async (key, value, options) => {
+    if (!held && key === 'rp-sync/main/manifest.json') {
+        held = true;
+        ready.resolve();
+        await resume.promise;
+    }
+    return put(key, value, options);
+};
+const delayed = commit();
+await Promise.race([ready.promise, delayed.then(() => assert.fail('expected a conditional root write'))]);
+assert.equal(await bucket.get('rp-sync/main/test-root-backup.json'), null, 'uncommitted export must not move the alias');
 const committed = await commit();
 assert.equal(committed.status, 200, JSON.stringify(committed.body));
+const backupRevision = store.get('rp-sync/main/test-root-backup.json').etag;
+resume.resolve();
+assert.equal((await delayed).status, 409);
+assert.equal(store.get('rp-sync/main/test-root-backup.json').etag, backupRevision);
+bucket.put = put;
 const switched = JSON.parse(await (await bucket.get('rp-sync/main/manifest.json')).text());
 assert.equal(switched.format, 'rp-sync-manifest-root-v1');
 assert.equal(switched.checksum, exportRoot);
@@ -161,3 +185,23 @@ assert.ok(store.has(`rp-sync/main/blooms/${sha256(bloom)}.bin`));
 assert.equal(JSON.parse(await (await bucket.get('rp-sync/main/migration-v13.done')).text()).legacyEtag, null, 'the fork reads this root instead of skipping it as old data');
 assert.equal((await api({ action: 'pull-manifest' })).body.fork.checksum, exportRoot);
 console.log('PASS converted fork data is checked before the root is switched, and the test build manifest is kept');
+
+const nextRaw = Buffer.from('{"type":"snapshot","changed":true}\n');
+const nextPart = { index: 0, checksum: sha256(nextRaw), length: nextRaw.length };
+const next = { ...meta, chunkManifest: [nextPart], totalBytes: nextRaw.length,
+    checksum: sha256(JSON.stringify(['rp-sync-jsonl-v1', 4, 1, nextRaw.length, [[nextPart.checksum, nextPart.length]]])) };
+assert.equal((await api({ action: 'upload-create', ...next, expectedRoot: beforeSwitch })).status, 409);
+assert.equal((await api({ action: 'upload-complete', ...next, expectedVersion: 0, expectedRoot: beforeSwitch })).status, 409);
+const forkEtag = (await api({ action: 'status' })).body.rootEtag;
+await call('https://rph.example/api/rp-sync?action=upload-part&index=0&partNumber=1', {
+    method: 'POST', headers: { 'x-rp-sync-password': PASSWORD, 'x-rp-part-checksum': nextPart.checksum,
+        'x-rp-part-length': String(nextRaw.length) }, body: nextRaw
+});
+const replacement = await api({ action: 'upload-complete', ...next, expectedVersion: 0, expectedRoot: forkEtag });
+assert.equal(replacement.status, 200);
+await Promise.all(waits.splice(0));
+const pinned = JSON.parse(await (await bucket.get('rp-sync/main/test-backups/' + switched.testBackup + '.json')).text());
+assert.deepEqual(pinned, ours);
+assert.equal(sha256(new Uint8Array(await (await bucket.get(oldChunkKey)).arrayBuffer())), chunkManifest[0].checksum);
+assert.equal((await api({ action: 'pull-manifest' })).body.remote.checksum, next.checksum);
+console.log('PASS a converted root needs fresh confirmation, and switching back preserves actual backup bytes');

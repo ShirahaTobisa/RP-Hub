@@ -31,6 +31,8 @@ const UPSTREAM_REPO = 'STA1N156/RP-Hub';
 const UPSTREAM_BRANCH = 'main';
 const CURRENT_UPSTREAM_VERSION = '1.9.8';
 const CURRENT_UPSTREAM_SHA = '53a8d80951e594e717b8081873b2f77eb809d0fc';
+// 打包时按打过补丁的文件计算。在线更新的同一份信息在版本清单的 files[].checksum 里。
+const BUNDLED_APP_ASSET_HASHES = {};
 const APP_UPDATE_DOWNLOAD_TIMEOUT_MS = 20000;
 const APP_UPDATE_MIRROR_ENV = 'APP_UPDATE_MIRROR_BASE';
 const DEFAULT_APP_UPDATE_MIRROR_BASE = 'https://update.rph.mornye.uk';
@@ -170,11 +172,12 @@ const updateNoticeButtonRewriter = {
 // 1.9.x 起公告弹窗在 ui-components.js 里倒计时 10 秒才能关闭；返回该文件时去掉倒计时，公告可以直接跳过。
 const UPDATE_NOTICE_SCRIPT_PATH = 'assets/js/ui-components.js';
 const UPDATE_NOTICE_COUNTDOWN_PATTERN = /countdownEndsAt = Date\.now\(\) \+ [\d_]+;/;
+const UPDATE_NOTICE_COUNTDOWN_REPLACEMENT = 'countdownEndsAt = Date.now();';
 
 async function skipUpdateNoticeCountdown(response) {
     const headers = new Headers(response.headers);
     headers.delete('content-length');
-    const text = (await response.text()).replace(UPDATE_NOTICE_COUNTDOWN_PATTERN, 'countdownEndsAt = Date.now();');
+    const text = (await response.text()).replace(UPDATE_NOTICE_COUNTDOWN_PATTERN, UPDATE_NOTICE_COUNTDOWN_REPLACEMENT);
     return new Response(text, { status: response.status, headers });
 }
 

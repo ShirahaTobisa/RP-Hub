@@ -7,6 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { patchRpHubAppJs, patchRpHubCloudBackupJs, RP_HUB_CLOUD_BACKUP_PATH } from '../DB/app-patches.mjs';
+import { checkBundledAssets } from './static-cache.helpers.mjs';
 
 // 发版打包用分发端最新收录的上游（scripts/package.mjs --upstream）：
 // RPH 本体是上游原样文件、只给 app.js 和 cloud-backup.js 打补丁（和站点「程序更新」相同）；外壳记的内置版本跟着换；上游出现不认识的新目录时停下。
@@ -27,6 +28,7 @@ try {
     const dist = path.join(work, 'dist');
     const result = pack(upstreamDir, dist);
     assert.equal(result.status, 0, result.stderr);
+    await checkBundledAssets(dist);
 
     const entries = ['index.html', 'LICENSE', 'assets', 'character', 'novel'];
     const upstreamFiles = entries.flatMap((entry) => {

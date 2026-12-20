@@ -31,6 +31,8 @@ const UPSTREAM_REPO = 'STA1N156/RP-Hub';
 const UPSTREAM_BRANCH = 'main';
 const CURRENT_UPSTREAM_VERSION = '1.9.8';
 const CURRENT_UPSTREAM_SHA = '53a8d80951e594e717b8081873b2f77eb809d0fc';
+// 打包时按打过补丁的文件计算。在线更新的同一份信息在版本清单的 files[].checksum 里。
+const BUNDLED_APP_ASSET_HASHES = {};
 const APP_UPDATE_DOWNLOAD_TIMEOUT_MS = 20000;
 const APP_UPDATE_MIRROR_ENV = 'APP_UPDATE_MIRROR_BASE';
 const DEFAULT_APP_UPDATE_MIRROR_BASE = 'https://update.rph.mornye.uk';
@@ -170,11 +172,12 @@ const updateNoticeButtonRewriter = {
 // 1.9.x 起公告弹窗在 ui-components.js 里倒计时 10 秒才能关闭；返回该文件时去掉倒计时，公告可以直接跳过。
 const UPDATE_NOTICE_SCRIPT_PATH = 'assets/js/ui-components.js';
 const UPDATE_NOTICE_COUNTDOWN_PATTERN = /countdownEndsAt = Date\.now\(\) \+ [\d_]+;/;
+const UPDATE_NOTICE_COUNTDOWN_REPLACEMENT = 'countdownEndsAt = Date.now();';
 
 async function skipUpdateNoticeCountdown(response) {
     const headers = new Headers(response.headers);
     headers.delete('content-length');
-    const text = (await response.text()).replace(UPDATE_NOTICE_COUNTDOWN_PATTERN, 'countdownEndsAt = Date.now();');
+    const text = (await response.text()).replace(UPDATE_NOTICE_COUNTDOWN_PATTERN, UPDATE_NOTICE_COUNTDOWN_REPLACEMENT);
     return new Response(text, { status: response.status, headers });
 }
 
@@ -594,7 +597,7 @@ async function readStreamChunk(reader, deadline, label) {
 // 生图服务出错时常常照样回 200，只是正文不是图：Nai2API 直链回一张写着原因的 SVG，别的服务回 JSON 或网页。把原因挖出来给用户看。
 async function describeNonImageReply(response, contentType) {
     let text = '';
-    try { text = new TextDecoder().decode(await readLimitedBody(response.body, 64 * 1024, '生图服务回复')); } catch (_) { /* 读不到正文就只报类型 */ }
+    try { text = new TextDecoder().decode(await readLimitedBody(response.body, 64 * 1024, '生图服务回复', 502, 0, IMAGE_FETCH_TIMEOUT_MS)); } catch (_) { /* 读不到正文就只报类型 */ }
     let reason = '';
     try {
         const data = JSON.parse(text);
@@ -651,26 +654,7 @@ async function readLimitedBody(body, maxBytes, label, emptyStatus = 400, expecte
     return bytes.subarray(0, total);
 }
 
-async function handleImageRender(request, env) {
-    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST' && request.method !== 'PUT') {
-        return error('Method not allowed.', 405);
-    }
-    if (request.url.length > IMAGE_MAX_REQUEST_URL_LENGTH) {
-        return error('生图请求参数过长', 414);
-    }
-    const url = new URL(request.url);
-    const clientToken = getImageClientToken(request, url);
-    const serverToken = normalizeImageParam(env?.IMAGE_GEN_TOKEN, 1000);
-    const token = clientToken || serverToken;
-    const params = buildImageParams(url, token);
-    const candidates = await buildImageLookupCandidates(params, token, request.method !== 'POST');
-    const primary = candidates[0];
-    if (!primary) return error('缺少有效的角色名称', 400);
-    // 从魔改版迁移来的图：记录里存着它在 R2 的准确位置，按参数找不到时就用它（只用于显示，不用于生成）。
-    const migrated = request.method === 'POST' ? null : parseImageObjectKey(url.searchParams.get('image_key'));
-    if (migrated) candidates.push({ params, key: migrated.key, deletedKey: createImageDeletedKey(migrated.characterName, migrated.checksum) });
-    const bucket = getBucket(env);
-
+async function readCachedImage(request, bucket, candidates) {
     // 墓碑和原图一起并行查，不再逐个等：有墓碑就回占位图（删掉的图不能再显示），否则按候选顺序取第一张存在的图。
     const [tombstones, objects] = await Promise.all([
         Promise.all(candidates.map((candidate) => bucket.get(candidate.deletedKey))),
@@ -692,7 +676,10 @@ async function handleImageRender(request, env) {
         const candidate = candidates[hitAt];
         const cached = objects[hitAt];
         const contentType = normalizeRasterContentType(cached.httpMetadata?.contentType);
-        if (!contentType) return error('图片格式不受支持', 415);
+        if (!contentType) {
+            await discardBody(cached);
+            return error('图片格式不受支持', 415);
+        }
         // 存好的图不会再变（重新生成会换 seed，地址就不同）：让浏览器留一份，每次显示前只带 ETag 问一句“变了没”，
         // 没变回 304 不传正文；删掉的图在上面已经回了占位图。
         const headers = {
@@ -711,6 +698,30 @@ async function handleImageRender(request, env) {
             ...headers
         });
     }
+    return null;
+}
+
+async function handleImageRender(request, env) {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST' && request.method !== 'PUT') {
+        return error('Method not allowed.', 405);
+    }
+    if (request.url.length > IMAGE_MAX_REQUEST_URL_LENGTH) {
+        return error('生图请求参数过长', 414);
+    }
+    const url = new URL(request.url);
+    const clientToken = getImageClientToken(request, url);
+    const serverToken = normalizeImageParam(env?.IMAGE_GEN_TOKEN, 1000);
+    const token = clientToken || serverToken;
+    const params = buildImageParams(url, token);
+    const candidates = await buildImageLookupCandidates(params, token, request.method !== 'POST');
+    const primary = candidates[0];
+    if (!primary) return error('缺少有效的角色名称', 400);
+    // 从魔改版迁移来的图：记录里存着它在 R2 的准确位置，按参数找不到时就用它（只用于显示，不用于生成）。
+    const migrated = request.method === 'POST' ? null : parseImageObjectKey(url.searchParams.get('image_key'));
+    if (migrated) candidates.push({ params, key: migrated.key, deletedKey: createImageDeletedKey(migrated.characterName, migrated.checksum) });
+    const bucket = getBucket(env);
+    const cached = await readCachedImage(request, bucket, candidates);
+    if (cached) return cached;
 
     if (request.method === 'PUT') return storeUploadedImage(request, env, bucket, primary);
     if (request.method !== 'POST') {
@@ -733,7 +744,58 @@ async function handleImageRender(request, env) {
     }
     assertImageTokenProvider(primary.params, token);
 
-    const upstreamResponse = await fetchImageWithTimeout(buildImageUpstreamUrl(primary.params, token, env));
+    // 不同页面可能由不同 Worker 处理。只有通过上面的校验，才可以登记任务或等另一页的结果。
+    // R2 只存随机任务号。接手时使用本次请求的密钥，不保存或转发上一位调用者的密钥和错误。
+    const jobKey = primary.key.replace(IMAGE_OBJECT_PREFIX, `${IMAGE_PREFIX}/_generating`);
+    const owner = crypto.randomUUID();
+    // 等响应头和读取正文各有一次超时，另留 30 秒写入。占用者中断时，用旧任务的 ETag 争取接手。
+    const expires = job => job.uploaded.getTime() + 2 * IMAGE_FETCH_TIMEOUT_MS + 30000;
+    let job = await bucket.put(jobKey, owner, { onlyIf: { etagDoesNotMatch: '*' } });
+    // 给取得任务后的复查、生成、存图和释放任务留出子请求额度。等待时逐步放慢，最长间隔 30 秒。
+    let waitBudget = 34;
+    for (let poll = 0; !job && waitBudget > 0; poll++) {
+        const active = await bucket.head(jobKey);
+        waitBudget--;
+        const remaining = active ? expires(active) - Date.now() : 0;
+        if (remaining <= 0) {
+            waitBudget -= 3;
+            const result = await readCachedImage(request, bucket, candidates);
+            if (result) return result;
+            job = await bucket.put(jobKey, owner, {
+                onlyIf: active ? { etagMatches: active.etag } : { etagDoesNotMatch: '*' }
+            });
+        } else {
+            // 对方可能在写好原图之后、释放任务之前中断。
+            if (poll % 6 === 1) {
+                waitBudget--;
+                if (await bucket.head(primary.key)) break;
+            }
+            await new Promise(resolve => setTimeout(resolve, Math.min(125 * 2 ** poll, 30000, remaining)));
+        }
+    }
+    if (!job) return await readCachedImage(request, bucket, candidates) || error('图片仍在生成，请稍后重试', 504);
+    try {
+        // 首次查缓存和取得任务之间，另一页可能已经写好图并释放了任务。
+        const result = await readCachedImage(request, bucket, candidates);
+        if (result) return result;
+        const upstreamUrl = buildImageUpstreamUrl(primary.params, token, env);
+        const generated = await fetchGeneratedImage(upstreamUrl);
+        if (generated instanceof Response) return generated;
+        if ((await bucket.head(jobKey))?.etag !== job.etag || Date.now() >= expires(job)) {
+            return await readCachedImage(request, bucket, candidates) || error('生图任务已过期，请重试', 504);
+        }
+        return await saveRenderedImage(request, bucket, primary, generated.imageBytes, generated.contentType, primary.params.provider);
+    } finally {
+        // 留出删除的时间，已到期或已由别的 Worker 接手时不能删它的任务。
+        try {
+            const current = await bucket.head(jobKey);
+            if (current?.etag === job.etag && Date.now() < expires(job) - 10000) await bucket.delete(jobKey);
+        } catch (_) { /* 释放失败时由后续请求按期限接手，保留本次生图的结果。 */ }
+    }
+}
+
+async function fetchGeneratedImage(upstreamUrl) {
+    const upstreamResponse = await fetchImageWithTimeout(upstreamUrl);
     if (!upstreamResponse.ok) {
         await discardBody(upstreamResponse);
         return error(`生图服务返回异常：HTTP ${upstreamResponse.status}`, upstreamResponse.status);
@@ -741,7 +803,10 @@ async function handleImageRender(request, env) {
     const contentType = (upstreamResponse.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
     if (!IMAGE_RASTER_CONTENT_TYPES.has(contentType)) return error(`生图服务未返回图片：${await describeNonImageReply(upstreamResponse, contentType)}`, 502);
     const contentLength = Number(upstreamResponse.headers.get('content-length') || 0);
-    if (contentLength > IMAGE_MAX_BYTES) return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
+    if (contentLength > IMAGE_MAX_BYTES) {
+        await discardBody(upstreamResponse);
+        return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
+    }
     const imageBytes = await readLimitedBody(
         upstreamResponse.body,
         IMAGE_MAX_BYTES,
@@ -750,15 +815,22 @@ async function handleImageRender(request, env) {
         contentLength,
         IMAGE_FETCH_TIMEOUT_MS
     );
-    await bucket.put(primary.key, imageBytes, {
+    return { imageBytes, contentType };
+}
+
+// 直链与插件共用同一张缓存图。先写入的版本保留，迟到的上传不能替换已经列入清理计划的图。
+async function saveRenderedImage(request, bucket, primary, imageBytes, contentType, provider) {
+    const written = !await bucket.head(primary.deletedKey) && await bucket.put(primary.key, imageBytes, {
+        onlyIf: { etagDoesNotMatch: '*' },
         httpMetadata: { contentType },
         customMetadata: {
             checksum: primary.checksum,
             characterName: primary.params.character_name,
-            provider: getImageProviderName(primary.params.provider, token),
+            provider,
             createdAt: String(Date.now())
         }
     });
+    if (!written) return await readCachedImage(request, bucket, [primary]) || error('图片已变化，请重试', 409);
     return imageResponse(imageBytes, contentType, {
         'content-length': String(imageBytes.byteLength),
         'x-rp-image-cache': 'MISS',
@@ -777,20 +849,7 @@ async function storeUploadedImage(request, env, bucket, primary) {
     if (contentLength > IMAGE_MAX_BYTES) return error(`图片过大：${contentLength}/${IMAGE_MAX_BYTES}`, 413);
     const imageBytes = await readLimitedBody(request.body, IMAGE_MAX_BYTES, '图片', 413, contentLength, IMAGE_FETCH_TIMEOUT_MS);
     if (!imageBytes.byteLength) return error('图片为空', 400);
-    await bucket.put(primary.key, imageBytes, {
-        httpMetadata: { contentType },
-        customMetadata: {
-            checksum: primary.checksum,
-            characterName: primary.params.character_name,
-            provider: 'plugin',
-            createdAt: String(Date.now())
-        }
-    });
-    return imageResponse(imageBytes, contentType, {
-        'content-length': String(imageBytes.byteLength),
-        'x-rp-image-cache': 'MISS',
-        'x-rp-image-key': imageHeaderValue(primary.key)
-    });
+    return saveRenderedImage(request, bucket, primary, imageBytes, contentType, 'plugin');
 }
 
 async function readThumbnailBytes(request) {
@@ -814,7 +873,8 @@ async function putImageThumbnail(bucket, imageKey, bytes) {
     const parsed = parseImageObjectKey(imageKey);
     if (!parsed) throw new Error('图片路径无效');
     const thumbKey = createImageThumbKey(parsed.characterName, parsed.checksum);
-    await bucket.put(thumbKey, bytes, {
+    const written = await bucket.put(thumbKey, bytes, {
+        onlyIf: { etagDoesNotMatch: '*' },
         httpMetadata: { contentType: 'image/webp' },
         customMetadata: {
             imageKey,
@@ -823,6 +883,11 @@ async function putImageThumbnail(bucket, imageKey, bytes) {
             createdAt: String(Date.now())
         }
     });
+    // 上传可能在删除原图之前开始，在批量删除之后才写完。
+    if (await bucket.head(createImageDeletedKey(parsed.characterName, parsed.checksum))) {
+        if (written) await bucket.delete(thumbKey);
+        throw createHttpError('原图已删除，无法保存缩略图', 404);
+    }
     return thumbKey;
 }
 
@@ -969,8 +1034,8 @@ function buildImageLibrary(objects) {
 
 async function writeImageTombstone(bucket, object, reason = 'manual-delete') {
     const parsed = parseImageObjectKey(object.key);
-    if (!parsed) return;
-    await bucket.put(
+    if (!parsed) return 0;
+    const record = await bucket.put(
         createImageDeletedKey(parsed.characterName, parsed.checksum),
         JSON.stringify({
             key: object.key,
@@ -980,6 +1045,7 @@ async function writeImageTombstone(bucket, object, reason = 'manual-delete') {
         }),
         { httpMetadata: { contentType: 'application/json; charset=utf-8' } }
     );
+    return record.size;
 }
 
 // ---- 测试版生图设置（存在 R2，不进 RPH 设置数据）与 R2 存储管理 ----
@@ -1054,16 +1120,22 @@ const STORAGE_CATEGORIES = [
     [`${APP_UPDATE_PREFIX}/`, 'appUpdate', '程序更新文件']
 ];
 
-// 统计整个存储桶；清理计划从最旧的图开始，连同缩略图一起算，直到总量回到上限以下。
-async function buildStorageReport(bucket) {
+function imageCleanupVersion(object) {
+    return object.version || (object.etag && object.uploaded ? `${object.etag}:${new Date(object.uploaded).getTime()}` : '');
+}
+
+// 预览和每批执行都要核对当前用量。一次遍历同时取到待删原图和缩略图，无需再拉取图库。
+async function scanImageStorage(bucket) {
     const categories = new Map(STORAGE_CATEGORIES.map(([, id, label]) => [id, { id, label, bytes: 0, count: 0 }]));
     categories.set('other', { id: 'other', label: '其他', bytes: 0, count: 0 });
     const images = [];
-    const thumbSizes = new Map();
+    const thumbs = new Map();
     let totalBytes = 0;
+    let pages = 0;
     let cursor;
     do {
         const page = await bucket.list({ cursor, limit: 1000 });
+        pages += 1;
         for (const object of page.objects || []) {
             const size = Number(object.size || 0);
             totalBytes += size;
@@ -1072,23 +1144,26 @@ async function buildStorageReport(bucket) {
             category.bytes += size;
             category.count += 1;
             if (id === 'images' && parseImageObjectKey(object.key)) {
-                images.push({ key: object.key, size, uploaded: object.uploaded ? new Date(object.uploaded).getTime() : 0 });
+                images.push({ key: object.key, size, version: imageCleanupVersion(object), uploaded: object.uploaded ? new Date(object.uploaded).getTime() : 0 });
             } else if (id === 'thumbs') {
-                thumbSizes.set(object.key, size);
+                thumbs.set(object.key, { size, version: imageCleanupVersion(object) });
             }
         }
         cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     const settings = await readImageSettings(bucket);
     const limitBytes = settings.storageLimitGb * 1024 ** 3;
-    const keys = [];
+    const targets = [];
     let freed = 0;
     for (const image of images.sort((a, b) => a.uploaded - b.uploaded)) {
         if (totalBytes - freed <= limitBytes) break;
-        keys.push(image.key);
-        freed += image.size + (thumbSizes.get(createImageThumbKeyFromImageKey(image.key)) || 0);
+        const thumbKey = createImageThumbKeyFromImageKey(image.key);
+        const thumb = thumbs.get(thumbKey);
+        const size = image.size + (thumb?.size || 0);
+        targets.push({ key: image.key, size, thumbKey, version: image.version, thumbVersion: thumb?.version ?? null });
+        freed += size;
     }
-    return {
+    const report = {
         ok: true,
         totalBytes,
         totalHuman: formatBytes(totalBytes),
@@ -1097,29 +1172,62 @@ async function buildStorageReport(bucket) {
         limitHuman: formatBytes(limitBytes),
         over: totalBytes > limitBytes,
         categories: [...categories.values()].map((item) => ({ ...item, human: formatBytes(item.bytes) })),
-        cleanup: { keys, count: keys.length, bytes: freed, human: formatBytes(freed), enough: totalBytes - freed <= limitBytes }
+        cleanup: {
+            keys: targets.map((item) => item.key),
+            versions: targets.map((item) => [item.version, item.thumbVersion]),
+            batchSize: STORAGE_CLEANUP_BATCH,
+            count: targets.length, bytes: freed, human: formatBytes(freed), enough: totalBytes - freed <= limitBytes
+        }
     };
+    return { report, targets, pages };
 }
 
 // 先写删除记录（聊天里显示“已删除”而不是重新生成），再把原图和缩略图一次删掉；返回释放的字节数。
 async function deleteImageObjects(bucket, objects, reason) {
-    await Promise.all(objects.map((object) => writeImageTombstone(bucket, object, reason)));
+    const records = await Promise.all(objects.map((object) => writeImageTombstone(bucket, object, reason)));
     const keys = objects.flatMap((object) => object.thumbKey ? [object.key, object.thumbKey] : [object.key]);
     for (let index = 0; index < keys.length; index += 1000) await bucket.delete(keys.slice(index, index + 1000));
-    return objects.reduce((sum, object) => sum + object.size, 0);
+    return {
+        deletedBytes: objects.reduce((sum, object) => sum + object.size, 0),
+        recordBytes: records.reduce((sum, size) => sum + size, 0)
+    };
 }
 
-// 按清理计划删除一批最旧的图；剩下的由前端继续调用。
-async function runStorageCleanup(bucket) {
-    const report = await buildStorageReport(bucket);
-    const batch = new Set(report.cleanup.keys.slice(0, STORAGE_CLEANUP_BATCH));
-    const objects = (await listImageObjects(bucket)).filter((object) => batch.has(object.key));
-    const deletedBytes = await deleteImageObjects(bucket, objects, 'storage-cleanup');
+// 只允许删确认范围中仍需清理的前几张。重放、换图或别处已删时，不能用后面的图补足数量。
+async function runStorageCleanup(bucket, plan) {
+    const { keys, versions } = plan || {};
+    const stale = () => createHttpError('清理计划已变化，请到图片管理重新确认。', 409);
+    if (!Array.isArray(keys) || !keys.length || keys.length > STORAGE_CLEANUP_BATCH ||
+        !Array.isArray(versions) || keys.length !== versions.length) throw stale();
+    const { report, targets, pages } = await scanImageStorage(bucket);
+    // 50 次子请求中，还要扣掉列表、读取设置和批量删除。每张图各查一次原图和缩略图，再写一条删除记录。
+    let budget = 50 - pages - 2;
+    const objects = [];
+    for (const [index, object] of targets.slice(0, keys.length).entries()) {
+        const version = versions[index];
+        if (object.key !== keys[index] || !object.version || object.thumbVersion === '' || !Array.isArray(version) ||
+            object.version !== version[0] || object.thumbVersion !== version[1]) throw stale();
+        budget -= 3;
+        if (budget < 0) break;
+        objects.push(object);
+    }
+    if (targets.length && !objects.length) throw createHttpError('存储对象过多，请在图库中分批删除。', 503);
+    // 列表可能跨很多页，首批对象在扫描结束时已经变化。写任何删除记录前先逐个核对这批版本。
+    const checkVersion = async (key, version) => {
+        const current = await bucket.head(key);
+        if ((current ? imageCleanupVersion(current) : null) !== version) throw stale();
+    };
+    await Promise.all(objects.flatMap(object => [
+        checkVersion(object.key, object.version),
+        checkVersion(object.thumbKey, object.thumbVersion)
+    ]));
+    const { deletedBytes, recordBytes } = await deleteImageObjects(bucket, objects, 'storage-cleanup');
     return {
         ok: true,
         deletedCount: objects.length,
         deletedHuman: formatBytes(deletedBytes),
-        remaining: Math.max(0, report.cleanup.count - objects.length)
+        over: report.totalBytes - deletedBytes + recordBytes > report.limitBytes,
+        remaining: report.cleanup.count - objects.length
     };
 }
 
@@ -1219,8 +1327,25 @@ var crcTable=null;function crc32(bytes){if(!crcTable){crcTable=new Uint32Array(2
 function safePart(s){return String(s||'未命名').replace(/[<>:"|?*]/g,'_').replace(/[\\/]/g,'_').trim().slice(0,80)||'未命名';}
 async function exportZip(){var list=images().slice();if(!list.length||exporting)return;var total=sum(list);if(total>EXPORT_WARN_BYTES&&!await ask('导出图片','共 '+fmt(total)+'，手机上可能导出失败，建议按角色分别导出。','导出',false))return;exporting=true;renderHead();var parts=[],central=[],offset=0,enc=new TextEncoder(),now=new Date(),dosTime=(now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1),dosDate=((now.getFullYear()-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate(),counters={};try{for(var i=0;i<list.length;i++){var img=list[i];setNotice('打包中… '+(i+1)+'/'+list.length);var res=await fetch(imgUrl(img.key),{headers:{'x-rp-sync-password':pass()}});if(!res.ok)throw new Error('第 '+(i+1)+' 张下载失败：HTTP '+res.status);var bytes=new Uint8Array(await res.arrayBuffer()),folder=safePart(img.characterName);counters[folder]=(counters[folder]||0)+1;var name=enc.encode((current===ALL?folder+'/':'')+fileName(img,counters[folder]-1)),crc=crc32(bytes),head=new DataView(new ArrayBuffer(30));head.setUint32(0,0x04034b50,true);head.setUint16(4,20,true);head.setUint16(6,0x0800,true);head.setUint16(10,dosTime,true);head.setUint16(12,dosDate,true);head.setUint32(14,crc,true);head.setUint32(18,bytes.length,true);head.setUint32(22,bytes.length,true);head.setUint16(26,name.length,true);parts.push(head.buffer,name,bytes);var dir=new DataView(new ArrayBuffer(46));dir.setUint32(0,0x02014b50,true);dir.setUint16(4,20,true);dir.setUint16(6,20,true);dir.setUint16(8,0x0800,true);dir.setUint16(12,dosTime,true);dir.setUint16(14,dosDate,true);dir.setUint32(16,crc,true);dir.setUint32(20,bytes.length,true);dir.setUint32(24,bytes.length,true);dir.setUint16(28,name.length,true);dir.setUint32(42,offset,true);central.push(dir.buffer,name);offset+=30+name.length+bytes.length;}var size=0;central.forEach(function(p){size+=p.byteLength;});var end=new DataView(new ArrayBuffer(22));end.setUint32(0,0x06054b50,true);end.setUint16(8,list.length,true);end.setUint16(10,list.length,true);end.setUint32(12,size,true);end.setUint32(16,offset,true);var blob=new Blob(parts.concat(central,[end.buffer]),{type:'application/zip'}),link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=safePart(viewName())+'.zip';document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(link.href);},60000);setNotice('已导出 '+list.length+' 张图片 · '+fmt(total));}catch(e){setNotice('导出失败：'+e.message,true);}finally{exporting=false;renderHead();}}
 function bar(part,whole,cls){return '<div class="meter"><div class="meter-bar'+(cls?' '+cls:'')+'" style="width:'+Math.min(100,whole?part/whole*100:0).toFixed(2)+'%"></div></div>';}
-async function renderStorage(){gallery.innerHTML='<div class="storage empty">加载中…</div>';try{var r=await api('/image/api/storage');if(current!==STORAGE)return;var scale=Math.max(r.freeBytes,r.totalBytes),html='<div class="storage"><div class="big">'+esc(r.totalHuman)+'</div><div class="meter" style="margin-top:8px"><div class="meter-bar'+(r.over?' over':'')+'" style="width:'+Math.min(100,r.totalBytes/scale*100).toFixed(2)+'%"></div><div class="meter-limit" style="left:'+Math.min(100,r.limitBytes/scale*100).toFixed(2)+'%"></div></div><div class="meter-text">免费额度 '+fmt(r.freeBytes)+' · 清理上限 '+esc(r.limitHuman)+'（竖线）</div><h3>按类别</h3>';r.categories.filter(function(c){return c.bytes>0;}).sort(function(a,b){return b.bytes-a.bytes;}).forEach(function(c){html+='<div class="cat"><span>'+esc(c.label)+'</span>'+bar(c.bytes,r.totalBytes)+'<span class="cat-size">'+esc(c.human)+'</span></div>';});html+='<div class="cleanup">'+(r.over?'<p>已超出清理上限，可删除最早的 <b>'+r.cleanup.count+'</b> 张图片，释放 <b>'+esc(r.cleanup.human)+'</b>'+(r.cleanup.enough?'':'，删除后仍会超出上限')+'</p><button id="runCleanup" class="btn danger-fill"'+(r.cleanup.count?'':' disabled')+'>立即清理</button>':'<p>未超出清理上限</p>')+'<div class="limit-row"><label>清理上限 <input id="limitInput" class="limit-input" type="number" min="0.1" step="0.5" value="'+(Math.round(r.limitBytes/1073741824*10)/10)+'"> GB</label><button id="saveLimit" class="btn">保存</button></div></div></div>';gallery.innerHTML=html;var run=$('runCleanup');if(run)run.onclick=function(){cleanupStorage(r.cleanup.count,r.cleanup.human);};$('saveLimit').onclick=async function(){try{var res=await api('/image/api/settings',{method:'PUT',body:JSON.stringify({storageLimitGb:Number($('limitInput').value)})});setNotice('清理上限已改为 '+res.settings.storageLimitGb+' GB');renderStorage();}catch(e){setNotice('保存失败：'+e.message,true);}};}catch(e){gallery.innerHTML='<div class="storage empty">'+esc(e.message)+'</div>';}}
-async function cleanupStorage(count,human){if(!await ask('清理图片','将删除最早的 '+count+' 张图片，释放 '+human+'，删除后无法恢复。','清理'))return;try{var done=0,res;for(var i=0;i<50;i++){setNotice('清理中… 已删除 '+done+' 张');res=await api('/image/api/storage/cleanup',{method:'POST',body:'{}'});done+=res.deletedCount;if(!res.remaining||!res.deletedCount)break;}setNotice('已清理 '+done+' 张图片');data=await api('/image/api/library');cachedAll=null;renderStats();renderCharacters();renderStorage();}catch(e){setNotice('清理失败：'+e.message,true);}}
+async function renderStorage(){gallery.innerHTML='<div class="storage empty">加载中…</div>';try{var r=await api('/image/api/storage');if(current!==STORAGE)return;var scale=Math.max(r.freeBytes,r.totalBytes),html='<div class="storage"><div class="big">'+esc(r.totalHuman)+'</div><div class="meter" style="margin-top:8px"><div class="meter-bar'+(r.over?' over':'')+'" style="width:'+Math.min(100,r.totalBytes/scale*100).toFixed(2)+'%"></div><div class="meter-limit" style="left:'+Math.min(100,r.limitBytes/scale*100).toFixed(2)+'%"></div></div><div class="meter-text">免费额度 '+fmt(r.freeBytes)+' · 清理上限 '+esc(r.limitHuman)+'（竖线）</div><h3>按类别</h3>';r.categories.filter(function(c){return c.bytes>0;}).sort(function(a,b){return b.bytes-a.bytes;}).forEach(function(c){html+='<div class="cat"><span>'+esc(c.label)+'</span>'+bar(c.bytes,r.totalBytes)+'<span class="cat-size">'+esc(c.human)+'</span></div>';});html+='<div class="cleanup">'+(r.over?'<p>已超出清理上限，可删除最早的 <b>'+r.cleanup.count+'</b> 张图片，释放 <b>'+esc(r.cleanup.human)+'</b>'+(r.cleanup.enough?'':'，删除后仍会超出上限')+'</p><button id="runCleanup" class="btn danger-fill"'+(r.cleanup.count?'':' disabled')+'>立即清理</button>':'<p>未超出清理上限</p>')+'<div class="limit-row"><label>清理上限 <input id="limitInput" class="limit-input" type="number" min="0.1" step="0.5" value="'+(Math.round(r.limitBytes/1073741824*10)/10)+'"> GB</label><button id="saveLimit" class="btn">保存</button></div></div></div>';gallery.innerHTML=html;var run=$('runCleanup');if(run)run.onclick=function(){cleanupStorage(r.cleanup);};$('saveLimit').onclick=async function(){try{var res=await api('/image/api/settings',{method:'PUT',body:JSON.stringify({storageLimitGb:Number($('limitInput').value)})});setNotice('清理上限已改为 '+res.settings.storageLimitGb+' GB');renderStorage();}catch(e){setNotice('保存失败：'+e.message,true);}};}catch(e){gallery.innerHTML='<div class="storage empty">'+esc(e.message)+'</div>';}}
+async function cleanupStorage(plan){
+    if(!await ask('清理图片','将删除最早的 '+plan.count+' 张图片，释放 '+plan.human+'，删除后无法恢复。','清理'))return;
+    var done=0,res;
+    try{
+        for(var i=0;i<50&&done<plan.count;i++){
+            setNotice('清理中… 已删除 '+done+' 张');
+            var end=done+plan.batchSize;
+            var body=JSON.stringify({keys:plan.keys.slice(done,end),versions:plan.versions.slice(done,end)});
+            res=await api('/image/api/storage/cleanup',{method:'POST',body:body});
+            done+=res.deletedCount;
+            if(!res.remaining||!res.deletedCount)break;
+        }
+        setNotice('已清理 '+done+' 张图片'+(res.over||res.remaining?'，仍超出上限，请重新确认。':''));
+    }catch(e){setNotice('已清理 '+done+' 张图片。'+e.message,true);}
+    try{data=await api('/image/api/library');cachedAll=null;renderStats();renderCharacters();}
+    catch(e){setNotice('刷新图库失败：'+e.message,true);}
+    if(current===STORAGE)renderStorage();
+}
 async function load(){setNotice('');stats.textContent='加载中…';try{data=await api('/image/api/library');cachedAll=null;if(current!==ALL&&!groups().some(function(g){return g.id===current;}))current=ALL;renderStats();renderCharacters();renderGallery();syncSelectBar();}catch(e){stats.textContent='加载失败';setNotice(e.message,true);}}
 function checkAuth(p){return api('/image/api/auth-status',{method:'GET',headers:{'x-rp-sync-password':p||pass()}}).then(function(r){return r.authenticated;}).catch(function(){return false;});}
 function showApp(){authBox.classList.add('hidden');appBox.classList.remove('hidden');load();}
@@ -1328,11 +1453,11 @@ async function handleImageAdmin(request, env, url) {
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/storage`) {
         if (request.method !== 'GET') return error('Method not allowed.', 405);
-        return json(await buildStorageReport(bucket));
+        return json((await scanImageStorage(bucket)).report);
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/storage/cleanup`) {
         if (request.method !== 'POST') return error('Method not allowed.', 405);
-        return json(await runStorageCleanup(bucket));
+        return json(await runStorageCleanup(bucket, await request.json().catch(() => null)));
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/delete`) {
         if (request.method !== 'POST') return error('Method not allowed.', 405);
@@ -1346,7 +1471,7 @@ async function handleImageAdmin(request, env, url) {
             || groupSet.has(object.groupId)
             || characterSet.has(object.characterName));
         const targets = matched.slice(0, STORAGE_CLEANUP_BATCH);
-        const deletedBytes = await deleteImageObjects(bucket, targets, 'manual-delete');
+        const { deletedBytes } = await deleteImageObjects(bucket, targets, 'manual-delete');
         return json({ ok: true, deletedCount: targets.length, deletedBytes, deletedHuman: formatBytes(deletedBytes), remaining: matched.length - targets.length });
     }
     return error('Not found.', 404);
@@ -1361,10 +1486,8 @@ async function readR2JsonObject(bucket, key) {
     const object = await bucket.get(key);
     if (!object) return { object: null, value: null };
     try {
-        return {
-            object,
-            value: JSON.parse(await object.text())
-        };
+        const text = await object.text();
+        return { object, text, value: JSON.parse(text) };
     } catch (err) {
         throw new Error('云端数据已损坏。');
     }
@@ -1422,7 +1545,7 @@ function normalizeSnapshotMetadata(value) {
     return metadata;
 }
 
-function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes') {
+function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes', firstIndex = 0) {
     if (!Array.isArray(manifest) || manifest.length === 0 || manifest.length > MAX_CHUNK_COUNT) return null;
 
     let byteOffset = 0;
@@ -1432,7 +1555,7 @@ function normalizeChunkManifest(manifest, totalBytes, encoding = 'raw-bytes') {
         const length = Number(item?.length);
         const key = typeof item?.key === 'string' ? item.key : createChunkKey(checksum, encoding);
 
-        if (!Number.isInteger(chunkIndex) || chunkIndex !== index) throw new Error('数据格式不正确。');
+        if (!Number.isInteger(chunkIndex) || chunkIndex !== index + firstIndex) throw new Error('数据格式不正确。');
         if (!/^[a-f0-9]{64}$/i.test(checksum)) throw new Error('数据格式不正确。');
         if (!Number.isInteger(length) || length <= 0 || length > MAX_PART_BYTES) throw new Error('数据格式不正确。');
         if (key !== createChunkKey(checksum, encoding)) throw new Error('数据格式不正确。');
@@ -1538,8 +1661,9 @@ async function getManifestState(bucket) {
     return {
         manifest: normalizeManifest(state.value),
         rawManifest: state.value,
+        text: state.text,
         object: state.object,
-        etag: typeof state.object?.etag === 'string' ? state.object.etag : '',
+        etag: state.object?.etag || state.object?.httpEtag?.replace(/^"|"$/g, '') || '',
         httpEtag: typeof state.object?.httpEtag === 'string' ? state.object.httpEtag : ''
     };
 }
@@ -1616,8 +1740,61 @@ function collectReferencedChunkKeys(currentManifest, historyManifests) {
     return referencedKeys;
 }
 
+const CHUNK_GC_PREFIX = `${R2_PREFIX}/chunk-gc/`;
+const CHUNK_GC_WINDOW_MS = 5 * 60 * 1000;
+
+// R2 的批量删除只认键名。回收先登记，再复查候选对象。提交先检查登记，再核对分片。
+// 这样，提交之前已经开始的删除会挡住提交，之后才开始的删除会看到新上传的时间。
+async function chunkCleanupPending(bucket) {
+    const jobs = await listR2Objects(bucket, CHUNK_GC_PREFIX);
+    const expired = jobs.filter(job => new Date(job.uploaded).getTime() < Date.now() - CHUNK_GC_WINDOW_MS);
+    if (expired.length) await deleteR2Objects(bucket, expired.map(job => job.key));
+    return jobs.length !== expired.length;
+}
+
+async function readChunkInventory(bucket, keys) {
+    if (!keys.size) return new Map();
+    const objects = keys.size <= MAX_PULL_CHUNKS && typeof bucket.head === 'function'
+        ? await Promise.all([...keys].map(key => bucket.head(key)))
+        : await listR2Objects(bucket, `${CHUNK_PREFIX}/`);
+    return new Map(objects.filter(object => object && keys.has(object.key)).map(object => [object.key, object]));
+}
+
+async function missingChunkIndices(bucket, chunks, previous) {
+    const unique = new Map();
+    for (const chunk of chunks) if (!unique.has(chunk.key)) unique.set(chunk.key, chunk);
+    const objects = await readChunkInventory(bucket, new Set(unique.keys()));
+    const retained = new Set(previous?.chunkManifest.map(chunk => chunk.key));
+    // 中断太久的上传必须重新写入未被当前清单保护的旧块，避免它被同时开始的回收选中。
+    const cutoff = Date.now() - CHUNK_GC_GRACE_MS / 2;
+    const missing = [];
+    for (const [key, chunk] of unique) {
+        const object = objects.get(key);
+        if (!object || (!retained.has(key) && !(new Date(object.uploaded).getTime() >= cutoff))) missing.push(chunk.index);
+    }
+    return missing;
+}
+
+async function protectedTestBackups(bucket, currentManifest) {
+    const { object, value: legacy } = await readR2JsonObject(bucket, TEST_ROOT_BACKUP_KEY);
+    const backups = [];
+    if (object) {
+        const manifest = normalizeManifest(legacy);
+        if (!manifest) throw new Error('迁移备份清单无效，暂缓清理。');
+        backups.push(manifest);
+    }
+    const checksum = currentManifest.testBackup;
+    if (checksum && checksum !== legacy?.checksum) {
+        const manifest = normalizeManifest(await readR2Json(bucket, testBackupKey(checksum)));
+        if (!manifest || manifest.checksum !== checksum) throw new Error('迁移备份清单缺失，暂缓清理。');
+        backups.push(manifest);
+    }
+    return backups;
+}
+
 async function cleanupUnusedChunks(bucket, currentManifest, historyManifests) {
-    const referencedKeys = collectReferencedChunkKeys(currentManifest, historyManifests);
+    const backups = await protectedTestBackups(bucket, currentManifest);
+    const referencedKeys = collectReferencedChunkKeys(currentManifest, [...historyManifests, ...backups]);
     const storedObjects = await listR2Objects(bucket, `${CHUNK_PREFIX}/`);
     const cutoff = Date.now() - CHUNK_GC_GRACE_MS;
     const staleKeys = storedObjects
@@ -1636,7 +1813,19 @@ async function cleanupUnusedChunks(bucket, currentManifest, historyManifests) {
         })
         .slice(0, CHUNK_GC_MAX_DELETE)
         .map((object) => object.key);
-    if (staleKeys.length > 0) await deleteR2Objects(bucket, staleKeys);
+    if (!staleKeys.length) return;
+    const marker = CHUNK_GC_PREFIX + crypto.randomUUID();
+    const started = Date.now();
+    await bucket.put(marker, '1');
+    try {
+        const latest = await getManifest(bucket);
+        if (latest?.version !== currentManifest.version || latest?.checksum !== currentManifest.checksum) return;
+        const objects = await readChunkInventory(bucket, new Set(staleKeys));
+        const unused = staleKeys.filter(key => new Date(objects.get(key)?.uploaded).getTime() < cutoff);
+        if (Date.now() - started < CHUNK_GC_WINDOW_MS / 2) await deleteR2Objects(bucket, unused);
+    } finally {
+        await bucket.delete(marker);
+    }
 }
 
 async function maintainCommittedManifest(bucket, manifest) {
@@ -1688,10 +1877,34 @@ function readForkRoot(value) {
     return { version, checksum, updatedAt, totalBytes, packCount, entryCount, pageCount, pageRoot, bloomChecksum, snapshotFormat, schemaVersion };
 }
 
-async function handleStatus(bucket, includeChunkManifest = false) {
-    const { manifest, rawManifest } = await getManifestState(bucket);
+async function handleStatus(bucket, includeChunkManifest = false, body = {}) {
+    // 摘要与根清单在一次条件写入中发布。老清单、魔改版和同内容补传仍读取完整清单。
+    if (!includeChunkManifest && typeof bucket.head === 'function') {
+        const head = await bucket.head(MANIFEST_KEY);
+        if (!head) return json({ ok: true, remote: null, rootEtag: '' });
+        if (head.customMetadata?.summary && head.etag) {
+            const summary = JSON.parse(head.customMetadata.summary);
+            if (summary.checksum !== body.verifyChecksum) return json({ ok: true, remote: summary, rootEtag: head.etag });
+        }
+    }
+    const { manifest, rawManifest, text, etag, object } = await getManifestState(bucket);
     const fork = manifest ? null : readForkRoot(rawManifest);
-    return json({ ok: true, remote: manifest ? buildRemoteInfo(manifest, includeChunkManifest) : null, ...(fork ? { fork } : {}) });
+    const remote = manifest ? buildRemoteInfo(manifest, includeChunkManifest) : null;
+    if (remote && includeChunkManifest && body.ranges && etag && object.customMetadata?.ranges === '1') {
+        // 本版写入的数组由扁平对象组成，键、校验码和数字都是 ASCII。末尾偏移包含分隔符。
+        const marker = '"chunkManifest":[';
+        let offset = text.indexOf(marker) + marker.length;
+        remote.offsets = rawManifest.chunkManifest.map(() => {
+            const start = offset;
+            offset = text.indexOf('}', start) + 2;
+            return start;
+        });
+        remote.offsets.push(offset);
+        remote.etag = etag;
+    }
+    const repair = manifest && body.verifyChecksum === manifest.checksum
+        ? await missingChunkIndices(bucket, manifest.chunkManifest, manifest) : [];
+    return json({ ok: true, remote, rootEtag: etag, ...(fork ? { fork } : {}), ...(repair.length ? { repair } : {}) });
 }
 
 async function handleForkPage(bucket, body) {
@@ -1723,6 +1936,10 @@ const FORK_BLOOM_BYTES = 32 * 1024;
 const FORK_PAGE_PACKS = 32;
 const FORK_EXPORT_MAX_PAGES = 1000;
 const TEST_ROOT_BACKUP_KEY = `${R2_PREFIX}/test-root-backup.json`;
+function testBackupKey(checksum) {
+    if (!/^[a-f0-9]{64}$/.test(checksum)) throw new Error('迁移备份标识无效。');
+    return `${R2_PREFIX}/test-backups/${checksum}.json`;
+}
 
 async function handleForkExportPack(request, bucket, url) {
     const checksum = url.searchParams.get('checksum') || '';
@@ -1742,7 +1959,8 @@ async function handleForkExportPack(request, bucket, url) {
 // 分页哈希链、布隆过滤器和根清单校验码都重算一遍，对得上才换上根清单；测试版的清单另存一份。
 async function handleForkExportCommit(bucket, body) {
     const state = await getManifestState(bucket);
-    if (!state.manifest || state.manifest.checksum !== body.expectedChecksum) return error('云端数据已更新，请重新转换。', 409);
+    if (!state.manifest || state.manifest.checksum !== body.expectedChecksum
+        || (body.expectedRoot !== undefined && body.expectedRoot !== state.etag)) return error('云端数据已更新，请重新转换。', 409);
     const pages = Array.isArray(body.pages) ? body.pages : [];
     if (pages.length > FORK_EXPORT_MAX_PAGES) return error('数据量超过上限，无法转换。');
     const packs = pages.flatMap((page) => (Array.isArray(page?.packs) ? page.packs : []));
@@ -1773,31 +1991,55 @@ async function handleForkExportCommit(bucket, body) {
     // 魔改版第一次见到这个桶时，会把当时的根清单记成“旧数据”跳过；先替它写好迁移标记，它就直接读这份根清单。
     await putJson(`${R2_PREFIX}/migration-v13.done`, { format: 'rp-sync-migration-v13', legacyEtag: null, createdAt: Date.now() },
         { onlyIf: { etagDoesNotMatch: '*' } });
-    await putJson(TEST_ROOT_BACKUP_KEY, state.rawManifest);
+    const alias = await bucket.head(TEST_ROOT_BACKUP_KEY);
+    const testBackup = state.manifest.checksum;
+    await putJson(testBackupKey(testBackup), state.rawManifest, { onlyIf: { etagDoesNotMatch: '*' } });
     const previousFork = (await readR2JsonObject(bucket, FORK_ROOT_BACKUP_KEY)).value;
     const version = (Number(previousFork?.version) || 0) + 1;
     const written = await putJson(MANIFEST_KEY, {
-        format: FORK_ROOT_FORMAT, version, checksum, updatedAt: Date.now(), totalBytes, packCount: packs.length, entryCount,
+        format: FORK_ROOT_FORMAT, version, checksum, testBackup, updatedAt: Date.now(), totalBytes, packCount: packs.length, entryCount,
         pageCount: pages.length, pageRoot, bloomChecksum, snapshotFormat: 'rp-sync-paged-jsonl-v4', schemaVersion: 13
     }, { onlyIf: { etagMatches: state.etag || state.httpEtag.replace(/^"|"$/g, '') } });
     if (!written) return error('云端数据已更新，请重新转换。', 409);
+    // 只有成功切换的请求可以更新旧版读取的固定文件。真正的备份已在切换前按校验码保存。
+    await putJson(TEST_ROOT_BACKUP_KEY, state.rawManifest, {
+        onlyIf: alias ? { etagMatches: alias.etag } : { etagDoesNotMatch: '*' }
+    }).catch(err => console.warn('[RP Sync] 未能刷新旧版迁移备份索引', err));
     return json({ ok: true, version });
 }
 
 async function handlePullJsonPart(bucket, body) {
-    const manifest = await getManifest(bucket);
-    if (!manifest) return error('云端暂无数据。', 404);
-
     const version = Number(body.version);
     const start = Number(body.start);
     const count = Number(body.count);
-    if (!Number.isInteger(version) || version !== manifest.version) return error('云端数据已更新，请重新下载。', 409);
-    if (!Number.isInteger(start) || start < 0 || !Number.isInteger(count) || count <= 0 || count > MAX_PULL_CHUNKS) {
+    if (!Number.isInteger(start) || start < 0 || start >= MAX_CHUNK_COUNT || !Number.isInteger(count) || count <= 0 || count > MAX_PULL_CHUNKS) {
         return error('请求参数无效。');
     }
-    if (start >= manifest.chunkCount || start + count > manifest.chunkCount) return error('请求参数无效。');
-
-    const selectedChunks = manifest.chunkManifest.slice(start, start + count);
+    let selectedChunks;
+    if (body.range) {
+        // 每批只读需要的清单字节。条件读取锁定同一次提交，不能用旧偏移读取新版本。
+        const { etag, offset, length } = body.range;
+        if (typeof etag !== 'string' || !etag || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_CHUNK_COUNT * 512
+            || !Number.isInteger(length) || length <= 0 || length > 512 * count) return error('请求参数无效。');
+        const object = await bucket.get(MANIFEST_KEY, { onlyIf: { etagMatches: etag }, range: { offset, length } });
+        if (!object || object.etag !== etag || object.customMetadata?.ranges !== '1'
+            || Number(object.customMetadata.version) !== version) return error('云端数据已更新，请重新下载。', 409);
+        const text = await object.text();
+        try {
+            const items = JSON.parse('[' + text + ']');
+            if (items.length !== count) throw new Error();
+            selectedChunks = normalizeChunkManifest(items, items.reduce((sum, chunk) => sum + chunk.length, 0),
+                chunkEncodingForSchema(Number(object.customMetadata.schema)), start);
+        } catch {
+            return error('分片范围无效，请重新下载。', 409);
+        }
+    } else {
+        const manifest = await getManifest(bucket);
+        if (!manifest) return error('云端暂无数据。', 404);
+        if (version !== manifest.version) return error('云端数据已更新，请重新下载。', 409);
+        if (start + count > manifest.chunkCount) return error('请求参数无效。');
+        selectedChunks = manifest.chunkManifest.slice(start, start + count);
+    }
     const byteLength = selectedChunks.reduce((sum, item) => sum + Number(item.byteLength || item.length || 0), 0);
     if (!Number.isFinite(byteLength) || byteLength <= 0) {
         return error('云端数据格式不正确。', 409);
@@ -1868,10 +2110,15 @@ async function handleUploadCreate(bucket, body) {
         return error('数据校验失败。');
     }
 
-    const current = await getManifest(bucket);
+    const state = await getManifestState(bucket);
+    const current = state.manifest;
     if (current?.checksum === checksum) {
-        return json({ ok: true, alreadyUpToDate: true, remote: buildRemoteInfo(current, true) });
+        const repair = await missingChunkIndices(bucket, current.chunkManifest, current);
+        if (!repair.length) return json({ ok: true, alreadyUpToDate: true, remote: buildRemoteInfo(current) });
+        return json({ ok: true, previousVersion: current.version, missingIndices: repair, repair: true });
     }
+    const conflict = checkUploadRoot(state, body);
+    if (conflict) return conflict;
 
     const currentChunkLookup = buildChunkLookup(current);
     const missingIndices = [];
@@ -1899,6 +2146,18 @@ async function handleUploadCreate(bucket, body) {
         reusableIndices,
         previousVersion: current?.version || 0
     });
+}
+
+function syncConflict() {
+    return error('云端数据已被其他设备更新，请先下载或确认覆盖。', 409, { code: 'RP_SYNC_CONFLICT' });
+}
+
+function checkUploadRoot(state, body) {
+    // 旧页面会在 409 后自动改用最新版重试。覆盖已有数据必须带上确认过的根，首次创建和同内容重传除外。
+    if (body.expectedRoot === undefined) {
+        return state.object ? error('页面版本过旧，请刷新后再上传。', 428, { code: 'RP_SYNC_REFRESH' }) : null;
+    }
+    return body.expectedRoot === state.etag ? null : syncConflict();
 }
 
 async function handleUploadPart(request, bucket, url) {
@@ -1977,6 +2236,15 @@ async function handleUploadComplete(bucket, body, ctx) {
 
     const manifestState = await getManifestState(bucket);
     const previous = manifestState.manifest;
+    const actualVersion = Number(previous?.version || 0);
+    if (previous?.checksum !== checksum) {
+        const conflict = checkUploadRoot(manifestState, body);
+        if (conflict) return conflict;
+        if (actualVersion !== expectedVersion) return syncConflict();
+    }
+    if (await chunkCleanupPending(bucket)) return error('云端正在清理旧分片，请稍后重试。', 503);
+    const missing = await missingChunkIndices(bucket, chunkManifest, previous);
+    if (missing.length) return error('云端分片不完整，请补传。', 409, { code: 'RP_SYNC_MISSING', missingIndices: missing });
     if (previous?.checksum === checksum) {
         return json({
             ok: true,
@@ -1993,11 +2261,7 @@ async function handleUploadComplete(bucket, body, ctx) {
         });
     }
 
-    const actualVersion = Number(previous?.version || 0);
-    if (actualVersion !== expectedVersion) {
-        return error('云端数据已被其他设备更新，请重试。', 409);
-    }
-
+    const testBackup = manifestState.rawManifest?.testBackup;
     const committedManifest = {
         version: actualVersion + 1,
         checksum,
@@ -2008,6 +2272,7 @@ async function handleUploadComplete(bucket, body, ctx) {
         chunkCount,
         chunkManifest,
         mode: 'r2-chunk-manifest-v1',
+        ...(/^[a-f0-9]{64}$/.test(testBackup) ? { testBackup } : {}),
         ...snapshotMetadata
     };
 
@@ -2026,12 +2291,17 @@ async function handleUploadComplete(bucket, body, ctx) {
         });
     }
 
+    const summary = JSON.stringify(buildRemoteInfo(committedManifest));
     const committedObject = await bucket.put(MANIFEST_KEY, JSON.stringify(committedManifest), {
         onlyIf,
+        customMetadata: {
+            ranges: '1', version: String(committedManifest.version), schema: String(snapshotMetadata.schemaVersion || 3),
+            ...(/^[\x20-\x7e]{1,800}$/.test(summary) ? { summary } : {})
+        },
         httpMetadata: { contentType: 'application/json; charset=utf-8' }
     });
     if (!committedObject) {
-        return error('云端数据已被其他设备更新，请重试。', 409);
+        return syncConflict();
     }
 
     scheduleManifestMaintenance(ctx, bucket, committedManifest);
@@ -2520,7 +2790,26 @@ function getAppUpdateManifestPutOptions(object) {
     };
 }
 
-async function handleAppUpdateCheck(bucket, env) {
+async function handleAppUpdateCheck(bucket, env, body = {}) {
+    // 回退只依赖本站的版本槽。确认前取一次清单，网络重试沿用同一对槽和同一个清单版本。
+    if (body.localOnly === true) {
+        const { manifest, object } = await getAppliedAppUpdateManifestState(bucket);
+        const current = getManifestCurrent(manifest);
+        const previous = getManifestPrevious(manifest);
+        if (!previous) return error('没有可回退的上一版。', 409);
+        if (!hasCurrentAppPatchRevision(previous)) {
+            return error('上一版与当前程序不兼容，无法回退。', 409, { code: 'RP_HUB_APP_ROLLBACK_PATCH_MISMATCH' });
+        }
+        const downgrade = blockAppDowngrade(current?.upstreamTag, previous.upstreamTag);
+        if (downgrade) return downgrade;
+        return json({
+            ok: true,
+            expectedSlot: current ? getStoredAppUpdateSlot(current, 'current') : '',
+            targetSlot: getStoredAppUpdateSlot(previous, 'previous'),
+            targetTag: getStoredVersionRef(previous),
+            expectedEtag: object.etag
+        });
+    }
     const [releaseResult, applied, bundledVersion] = await Promise.all([
         getConfiguredReleaseVersions(bucket, env),
         getAppliedAppUpdateManifest(bucket),
@@ -3007,11 +3296,30 @@ async function handleAppUpdateVersions(bucket, env, body = {}) {
     return json({ ok: true, versions: result.versions, cache: result.cache });
 }
 
-async function handleAppUpdateRollback(bucket) {
+function appRollbackResult(version) {
+    const ref = getStoredVersionRef(version);
+    return json({ ok: true, rolledBackTo: { tag: ref, sha: ref, shortSha: ref.slice(0, 16) } });
+}
+
+async function handleAppUpdateRollback(bucket, body = {}) {
     const manifestState = await getAppliedAppUpdateManifestState(bucket);
     const applied = manifestState.manifest;
     const current = getManifestCurrent(applied);
     const previous = getManifestPrevious(applied);
+    const currentSlot = current ? getStoredAppUpdateSlot(current, 'current') : '';
+    const previousSlot = previous ? getStoredAppUpdateSlot(previous, 'previous') : '';
+    const conflict = () => error('程序版本已在其他页面切换，请重新检查更新。', 409, {
+        code: 'RP_HUB_APP_UPDATE_CONFLICT'
+    });
+    // 已打开的旧页面不发槽号。首次照常回退，重复请求只读结果，刷新后的页面可指定反向回退。
+    const legacy = !Object.hasOwn(body, 'expectedSlot') && !Object.hasOwn(body, 'targetSlot') && !Object.hasOwn(body, 'expectedEtag');
+    if (hasCurrentAppPatchRevision(current) && (legacy ? applied.legacyRollback : body.targetSlot === currentSlot)) {
+        return appRollbackResult(current);
+    }
+    if (!legacy && (body.expectedSlot !== currentSlot || !previousSlot || body.targetSlot !== previousSlot
+        || (body.expectedEtag !== undefined && body.expectedEtag !== manifestState.object?.etag))) {
+        return conflict();
+    }
     if (!previous) return error('没有可回退的上一版。', 409);
     if (!hasCurrentAppPatchRevision(previous)) {
         return error('上一版与当前程序不兼容，无法回退。', 409, {
@@ -3025,6 +3333,7 @@ async function handleAppUpdateRollback(bucket) {
         upstreamRepo: UPSTREAM_REPO,
         upstreamBranch: UPSTREAM_BRANCH,
         updatedAt: Date.now(),
+        ...(legacy ? { legacyRollback: true } : {}),
         current: withStoredAppUpdateSlot(previous, 'previous'),
         previous: withStoredAppUpdateSlot(current, 'current')
     };
@@ -3036,34 +3345,14 @@ async function handleAppUpdateRollback(bucket) {
             getAppUpdateManifestPutOptions(manifestState.object)
         );
     } catch (err) {
-        const observed = await getAppliedAppUpdateManifest(bucket).catch(() => null);
-        const observedCurrent = getManifestCurrent(observed);
-        const observedPrevious = getManifestPrevious(observed);
-        const observedPreviousSlot = observedPrevious
-            ? getStoredAppUpdateSlot(observedPrevious, 'previous')
-            : null;
-        if (
-            getStoredAppUpdateSlot(observedCurrent, 'current') !== manifest.current.slot
-            || observedPreviousSlot !== (manifest.previous?.slot || null)
-        ) {
-            throw err;
-        }
-        committedObject = true;
+        const observed = getActiveManifestCurrent(await getAppliedAppUpdateManifest(bucket).catch(() => null));
+        if (observed && getStoredAppUpdateSlot(observed, 'current') === previousSlot) return appRollbackResult(observed);
+        throw err;
     }
-    if (!committedObject) {
-        return error('程序版本已在其他页面切换，请重新检查更新。', 409, {
-            code: 'RP_HUB_APP_UPDATE_CONFLICT'
-        });
-    }
-
-    return json({
-        ok: true,
-        rolledBackTo: {
-            tag: previous.upstreamTag || getStoredVersionRef(previous),
-            sha: getStoredVersionRef(previous),
-            shortSha: getStoredVersionRef(previous).slice(0, 16)
-        }
-    });
+    if (committedObject) return appRollbackResult(previous);
+    // 两个相同请求同时读到旧清单，后提交的 CAS 失败时检查目标是否已生效。
+    const observed = getActiveManifestCurrent(await getAppliedAppUpdateManifest(bucket));
+    return observed && getStoredAppUpdateSlot(observed, 'current') === previousSlot ? appRollbackResult(observed) : conflict();
 }
 
 async function handleJsonApi(request, env, ctx) {
@@ -3079,8 +3368,8 @@ async function handleJsonApi(request, env, ctx) {
 
     const bucket = getBucket(env);
     const actions = {
-        'pull-manifest': () => handleStatus(bucket, true),
-        status: () => handleStatus(bucket, false),
+        'pull-manifest': () => handleStatus(bucket, true, body),
+        status: () => handleStatus(bucket, false, body),
         'pull-json-part': () => handlePullJsonPart(bucket, body),
         'fork-page': () => handleForkPage(bucket, body),
         'fork-packs': () => handleForkPacks(bucket, body),
@@ -3088,9 +3377,9 @@ async function handleJsonApi(request, env, ctx) {
         'upload-create': () => handleUploadCreate(bucket, body),
         'upload-complete': () => handleUploadComplete(bucket, body, ctx),
         'app-update-versions': () => handleAppUpdateVersions(bucket, env, body),
-        'app-update-check': () => handleAppUpdateCheck(bucket, env),
+        'app-update-check': () => handleAppUpdateCheck(bucket, env, body),
         'app-update-apply': () => handleAppUpdateApply(bucket, body, env, ctx),
-        'app-update-rollback': () => handleAppUpdateRollback(bucket),
+        'app-update-rollback': () => handleAppUpdateRollback(bucket, body),
         'self-update-status': () => handleSelfUpdateStatus(env),
         'self-update-apply': () => handleSelfUpdateApply(request, env, body),
         'self-update-rollback': () => handleSelfUpdateRollback(request, env),
@@ -3249,12 +3538,12 @@ async function handleSelfUpdateStatus(env) {
     });
 }
 
-// 2026.12.11 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
+// 2026.12.13 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
 async function blockReleaseBeforePagedChats(env, tag) {
-    if (tag && compareReleaseVersions(tag, '2026.12.11') > 0) return null;
+    if (tag && compareReleaseVersions(tag, '2026.12.13') > 0) return null;
     const { manifest } = await getAppliedAppUpdateManifestState(getBucket(env));
     return usesPagedChats(await getActiveAppTag(getManifestCurrent(manifest), env))
-        ? error('站点已经在用官方 2.0.7，2026.12.11 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
+        ? error('站点已经在用官方 2.0.7，2026.12.13 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
         : null;
 }
 
@@ -3430,7 +3719,7 @@ const handleH3 = (() => {
         return results;
     }
     async function list(bucket, prefix, cursor, limit = 1000) {
-        const page = await bucket.list({ prefix, cursor: cursor || undefined, limit });
+        const page = await bucket.list({ prefix, cursor: cursor || undefined, limit, include: ['customMetadata'] });
         if (page.truncated && (!page.cursor || page.cursor === cursor)) throw failure('存储列表无法继续，请重试。', 503);
         return page;
     }
@@ -4370,22 +4659,6 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             state(env).storage = null;
         }
 
-        let hasPoster = false;
-        if (job.has_poster) {
-            hasPoster = Boolean((await bucket.head(keys.poster))?.size);
-            if (!hasPoster) {
-                try {
-                    const poster = await fetchH3Media(baseUrl, cardCode, id, 'poster');
-                    await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
-                    state(env).storage = null;
-                    hasPoster = true;
-                } catch (error) {
-                    // H3 有时在任务仍可下载时清掉预览图。
-                    if (!(error instanceof H3ApiError && error.status === 404)) throw error;
-                }
-            }
-        }
-
         const storedCtx = extraCharacter ? null : await readH3Context(bucket, id);
         const characterName = cleanH3Character(extraCharacter || storedCtx?.characterName || '');
         const meta = {
@@ -4396,10 +4669,11 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             width: job.width,
             height: job.height,
             seconds: job.seconds,
-            hasPoster,
+            hasPoster: false,
+            ...(job.has_poster ? { posterPending: true } : {}),
             videoKey: keys.video,
             videoBytes: (await bucket.head(keys.video))?.size ?? null,
-            posterKey: hasPoster ? keys.poster : null,
+            posterKey: null,
             createdAt: job.created_at.slice(0, 128) || new Date().toISOString(),
             persistedAt: new Date().toISOString()
         };
@@ -4410,12 +4684,58 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
         if (written) state(env).storage = null;
         return written ? meta : (await readH3Meta(bucket, id)) ?? meta;
     } finally {
-        // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
-        if (await isH3Deleted(bucket, id)) {
-            await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+        await checkH3DeleteAfterWrite(env, id);
+    }
+}
+
+// 其他实例也可能在删除之后才写完。保留墓碑并回收迟到的写入。
+async function checkH3DeleteAfterWrite(env, id) {
+    const bucket = env.RP_SYNC_R2;
+    if (await isH3Deleted(bucket, id)) {
+        const keys = h3Keys(id);
+        await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+        state(env).storage = null;
+        throw h3Deleted();
+    }
+}
+
+async function persistH3Poster(env, base, card, saved) {
+    if (!saved?.posterPending || !base || !card) return;
+    const bucket = env.RP_SYNC_R2;
+    const id = saved.h3JobId;
+    const keys = h3Keys(id);
+    const current = await bucket.get(keys.meta);
+    if (!current) return;
+    const meta = await readJson(current, 65536);
+    if (meta.h3JobId !== id || !meta.posterPending || await isH3Deleted(bucket, id)) return;
+    try {
+        if (!(await bucket.head(keys.poster))?.size) {
+            let poster;
+            try {
+                poster = await fetchH3Media(base, card, id, 'poster');
+            } catch (error) {
+                if (error instanceof H3ApiError && (error.code !== 'h3_upstream_error' || error.status < 500)) return;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                if (await isH3Deleted(bucket, id)) return;
+                poster = await fetchH3Media(base, card, id, 'poster');
+            }
+            if (await isH3Deleted(bucket, id)) {
+                await poster.body?.cancel();
+                return;
+            }
+            await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
             state(env).storage = null;
-            throw h3Deleted();
         }
+        delete meta.posterPending;
+        meta.hasPoster = true;
+        meta.posterKey = keys.poster;
+        await bucket.put(keys.meta, serializeH3Meta(meta), {
+            httpMetadata: { contentType: 'application/json; charset=utf-8' },
+            customMetadata: { archivedAt: String(current.uploaded.getTime()) },
+            onlyIf: { etagMatches: current.etag }
+        });
+    } finally {
+        await checkH3DeleteAfterWrite(env, id);
     }
 }
 
@@ -4458,7 +4778,7 @@ async function listH3Library(bucket, options = {}) {
             const id = match[1];
             if (match[2] === 'deleted') deletedIds.add(id);
             else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
-            else if (object.size) metaIds.set(id, new Date(object.uploaded || 0).getTime());
+            else if (object.size) metaIds.set(id, Number(object.customMetadata?.archivedAt) || new Date(object.uploaded || 0).getTime());
         }
         if (!listed.truncated || !listed.cursor) { listCursor = null; break; }
         listCursor = listed.cursor;
@@ -4773,8 +5093,9 @@ async function h3ReadJob(env, ctx, base, card, id) {
         }
         throw error;
     }
-    if (bucket && !meta && job.status === 'done' && job.has_video) {
-        background(ctx, persistH3Job(env, base, card, job));
+    if (bucket && job.status === 'done' && job.has_video) {
+        if (!meta) background(ctx, persistH3Job(env, base, card, job).then(saved => persistH3Poster(env, base, card, saved)));
+        else if (meta.posterPending && job.has_poster) background(ctx, persistH3Poster(env, base, card, meta));
     }
     return h3JobDetails(job, meta);
 }
@@ -5078,11 +5399,16 @@ async function h3(request, env, ctx, url) {
                 if (!bucket) return errorReply(400, 'r2_disabled', '未绑定 R2 存储桶');
                 if (await isH3Deleted(bucket, id)) throw h3Deleted();
                 const saved = await readH3Meta(bucket, id);
-                if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                if (saved) {
+                    if (saved.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, saved));
+                    return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                }
                 const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
+                const meta = await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''));
+                if (meta.posterPending) background(ctx, persistH3Poster(env, base, runtimeCard, meta));
+                return reply(h3JobDetails(job, meta));
             }
             if (method === 'DELETE' && !action) {
                 await deleteH3JobEverywhere(env, base, runtimeCard, id);
@@ -5201,26 +5527,97 @@ async function handleApi(request, env, url, ctx) {
     return handler(request, getBucket(env), url);
 }
 
+const APP_ASSET_PATH = /^assets\/(?:js\/[\w.-]+\.js|css\/[\w.-]+\.css)$/;
+const IMMUTABLE_ASSET_CACHE = 'public, max-age=31536000, immutable';
+
+async function appAssetVersion(path, checksum) {
+    if (!/^[a-f0-9]{64}$/.test(checksum || '')) return '';
+    // ui-components.js 在返回时才去掉倒计时。替换规则变了，即使 R2 原文件没变也要换地址。
+    if (path === UPDATE_NOTICE_SCRIPT_PATH) {
+        checksum = await sha256Text([checksum, UPDATE_NOTICE_COUNTDOWN_PATTERN, UPDATE_NOTICE_COUNTDOWN_REPLACEMENT].join('\n'));
+    }
+    return checksum.slice(0, 16);
+}
+
+async function matchesAppAsset(release, path, version) {
+    if (!Array.isArray(release?.files)) return false;
+    const file = release.files.find(file => file?.path === path);
+    return file && version === await appAssetVersion(path, file.checksum);
+}
+
+async function versionAppHtml(html, current) {
+    const files = current
+        ? (Array.isArray(current.files) ? current.files : [])
+        : Object.entries(BUNDLED_APP_ASSET_HASHES).map(([path, checksum]) => ({ path, checksum }));
+    const versions = {};
+    const scripts = {};
+    for (const file of files) {
+        if (!APP_ASSET_PATH.test(file?.path)) continue;
+        const version = await appAssetVersion(file.path, file.checksum);
+        if (!version) continue;
+        versions[file.path] = version;
+        if (file.path.startsWith('assets/js/')) scripts[file.path.slice('assets/js/'.length, -3)] = version;
+    }
+    // 1.9.8 逐个写入路径和时间戳，2.0.6 共用 stamp、按名字循环加载 JS。缺校验码时保留原地址。
+    const direct = /((?:src|href)=")(assets\/(?:js|css)\/[\w.-]+\.(?:js|css))(?:\?v='\s*\+\s*(?:stamp|Date\.now\(\)|new Date\(\)\.getTime\(\))\s*\+\s*')?(?=")/g;
+    html = html.replace(direct, (original, prefix, path) => versions[path] ? `${prefix}${path}?v=${versions[path]}` : original);
+    if (!Object.keys(scripts).length) return html;
+    return html.replace(/src="assets\/js\/'\s*\+\s*name\s*\+\s*'\.js\?v='\s*\+\s*stamp\s*\+\s*'"/g,
+        () => `src="assets/js/' + name + '.js?v=' + (${JSON.stringify(scripts)}[name] || stamp) + '"`);
+}
+
+// 地址可能来自切换版本前打开的首页。只给实际内容与地址相符的完整响应长期缓存。
+async function verifyAppAsset(request, response, path, version) {
+    const bytes = await response.arrayBuffer();
+    const actual = (await appAssetVersion(path, await sha256Bytes(bytes))).slice(0, version.length);
+    const headers = new Headers(response.headers);
+    headers.delete('etag');
+    headers.delete('last-modified');
+    headers.delete('content-length');
+    headers.set('cache-control', version === actual ? IMMUTABLE_ASSET_CACHE : 'no-store');
+    if (version === actual) {
+        const etag = `"${version}"`;
+        headers.set('etag', etag);
+        if (request.headers.get('if-none-match') === etag) {
+            return new Response(null, { status: 304, headers });
+        }
+    }
+    return new Response(bytes, { headers });
+}
+
 async function serveStatic(request, env) {
     if (!env?.ASSETS || typeof env.ASSETS.fetch !== 'function') {
         throw new Error('Missing ASSETS binding. Pages Advanced Mode requires env.ASSETS.fetch(request).');
     }
-    const pathname = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const pathname = url.pathname;
     const staticPath = normalizeStaticPath(pathname);
+    const home = shouldInject(pathname);
+    const version = url.searchParams.get('v') || '';
+    // 覆盖层沿用打包脚本的 12 位哈希。切换部署时，旧地址也必须核对当前实际返回的内容。
+    const overlay = pathname.startsWith('/DB/') && /^[a-f0-9]{12}$/.test(version);
+    const versioned = request.method === 'GET' && (overlay || (APP_ASSET_PATH.test(staticPath) && /^[a-f0-9]{16}$/.test(version)));
+    const bundled = versioned && (overlay || version === await appAssetVersion(staticPath, BUNDLED_APP_ASSET_HASHES[staticPath]));
     let response = null;
-    let appUpdateInfo = null;
+    let activeHome = null;
 
-    if (staticPath && isAllowedAppUpdatePath(staticPath)) {
+    // 内置文件地址已和内容绑定，在线更新也可以复用相同内容，不必再读 R2 清单。
+    if (!bundled && staticPath && isAllowedAppUpdatePath(staticPath)) {
         try {
             const bucket = getBucket(env);
             const manifest = await getAppliedAppUpdateManifest(bucket).catch(() => null);
             const current = getActiveManifestCurrent(manifest);
             if (current) {
-                const slot = getStoredAppUpdateSlot(current, 'current');
+                // 首页加载途中刚切换版本时，旧地址仍可从保留的上一版取到相同内容。
+                const previous = versioned && getRollbackManifestPrevious(manifest);
+                const usePrevious = previous && !await matchesAppAsset(current, staticPath, version)
+                    && await matchesAppAsset(previous, staticPath, version);
+                const slot = usePrevious ? getStoredAppUpdateSlot(previous, 'previous') : getStoredAppUpdateSlot(current, 'current');
                 const object = await bucket.get(getStoredAppUpdateKey(slot, staticPath));
                 if (object) {
                     // 首页要注入覆盖层，不缓存；其他文件带 ETag，浏览器复查时内容没变就只回 304，不再重传。
-                    const etag = shouldInject(pathname) ? '' : object.httpEtag || '';
+                    const etag = home || versioned ? '' : object.httpEtag || '';
+                    if (home) activeHome = current;
                     if (etag && request.headers.get('if-none-match') === etag) {
                         await object.body?.cancel?.();
                         response = new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-cache' } });
@@ -5235,31 +5632,34 @@ async function serveStatic(request, env) {
                     }
                 }
             }
-            if (shouldInject(pathname)) {
-                if (current) {
-                    appUpdateInfo = {
-                        tag: current.upstreamTag || getStoredVersionRef(current),
-                        appliedAt: Number(current.appliedAt || 0)
-                    };
-                }
-            }
         } catch (err) {
             console.warn('[RP App Update] Failed to read updated static file:', err);
         }
     }
 
     if (!response) {
-        response = await env.ASSETS.fetch(request);
-        // 覆盖层按内容哈希加 ?v=（打包时写入），内容变了地址就变，浏览器可以一直用缓存，不必每次复查。
-        if (response.ok && pathname.startsWith('/DB/') && /^[a-f0-9]{12}$/.test(new URL(request.url).searchParams.get('v') || '')) {
-            response = new Response(response.body, response);
-            response.headers.set('cache-control', 'public, max-age=31536000, immutable');
+        // 首页每次都要注入当前配置；带版本的资源要核对返回的原文。避免拿到旧缓存的 304。
+        if (home || versioned) {
+            const headers = new Headers(request.headers);
+            for (const key of ['if-none-match', 'if-modified-since', 'range']) headers.delete(key);
+            response = await env.ASSETS.fetch(new Request(request, { headers }));
+        } else {
+            response = await env.ASSETS.fetch(request);
         }
     }
 
+    if (versioned && response.status === 200) response = await verifyAppAsset(request, response, staticPath, version);
     if (staticPath === UPDATE_NOTICE_SCRIPT_PATH && response.ok) return skipUpdateNoticeCountdown(response);
     const contentType = response.headers.get('content-type') || '';
-    if (!shouldInject(pathname) || !contentType.includes('text/html')) return response;
+    if (!home || !response.ok || !contentType.includes('text/html')) return response;
+    const headers = new Headers(response.headers);
+    for (const key of ['etag', 'last-modified', 'content-length']) headers.delete(key);
+    headers.set('cache-control', 'no-store');
+    const html = await versionAppHtml(await response.text(), activeHome);
+    const appUpdateInfo = activeHome ? {
+        tag: activeHome.upstreamTag || getStoredVersionRef(activeHome),
+        appliedAt: Number(activeHome.appliedAt || 0)
+    } : null;
     return new HTMLRewriter()
         .on('head', {
             element(element) {
@@ -5271,7 +5671,7 @@ async function serveStatic(request, env) {
         .on('button', updateNoticeButtonRewriter)
         .on('meta[name="rphub-presence-api"]', remotePingMetaRewriter)
         .on('meta[name="rphub-update-api"]', cloudBackupMetaRewriter)
-        .transform(response);
+        .transform(new Response(html, { headers }));
 }
 
 export default {

@@ -49,7 +49,7 @@ async function syncApi(route) {
     }
     const body = req.postDataJSON() || {};
     traffic.up += (req.postData() || '').length;
-    if (body.action === 'pull-manifest') return route.fulfill({ json: { ok: true, remote: manifest } });
+    if (body.action === 'pull-manifest' || body.action === 'status') return route.fulfill({ json: { ok: true, remote: manifest } });
     if (body.action === 'upload-create') {
         if (manifest?.checksum === body.checksum) return route.fulfill({ json: { ok: true, alreadyUpToDate: true, remote: manifest } });
         pending = body;

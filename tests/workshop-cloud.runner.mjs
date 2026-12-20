@@ -100,7 +100,7 @@ async function device(mobile = false) {
                     report.snapshots.push({ version: remote.version, bytes: remote.totalBytes, chunks: remote.chunkCount });
                     return route.fulfill({ json: { ok: true, version: remote.version } });
                 }
-                if (body?.action === 'pull-manifest') return route.fulfill({ json: { ok: true, remote } });
+                if (body?.action === 'pull-manifest' || body?.action === 'status') return route.fulfill({ json: { ok: true, remote } });
                 if (body?.action === 'pull-json-part') {
                     const bytes = Buffer.concat(Array.from({ length: body.count }, (_, i) => uploaded.get(body.start + i)));
                     const lengths = Array.from({ length: body.count }, (_, i) => uploaded.get(body.start + i).length).join(',');

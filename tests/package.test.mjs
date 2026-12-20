@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readWorkerAssetVersions, rewriteWorkerAssetVersions } from '../scripts/package.mjs';
+import { checkBundledAssets } from './static-cache.helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sourceRoot = path.resolve(here, '..');
@@ -140,6 +141,7 @@ try {
         encoding: 'utf8'
     });
     assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
+    await checkBundledAssets(distRoot);
 
     for (const relativePath of expected.filter((value) => value !== '_worker.js')) {
         assert.equal(

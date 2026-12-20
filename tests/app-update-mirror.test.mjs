@@ -7,6 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RP_HUB_APP_PATCH_REVISION } from '../DB/app-patches.mjs';
+import { loaderUrls } from './static-cache.helpers.mjs';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(TEST_DIR, '..');
@@ -238,6 +239,7 @@ async function loadWorker(fetchImpl = fetch) {
         Request,
         Response,
         Headers,
+        HTMLRewriter: globalThis.HTMLRewriter,
         Blob,
         TextEncoder,
         TextDecoder,
@@ -291,6 +293,20 @@ async function testMirrorUpdateAndRollback(version180, version181) {
     });
     const bucket = new FakeR2();
     const env = { APP_UPDATE_MIRROR_BASE: mirror.baseUrl };
+    const read = path => worker.fetch(new Request('https://worker.test/' + path), {
+        RP_SYNC_R2: bucket, ASSETS: { fetch: () => assert.fail('online version unexpectedly fell back to the bundle') }
+    });
+    const currentApp = async () => {
+        const urls = loaderUrls(await (await read('')).text());
+        const app = urls.find(url => url.startsWith('assets/js/app.js?'));
+        assert.ok(app);
+        const response = await read(app);
+        assert.match(response.headers.get('cache-control'), /immutable/);
+        const text = await response.text();
+        assert.match(text, /RPH_R2_FLUSH_PERSISTENCE/);
+        assert.equal(app, 'assets/js/app.js?v=' + (await sha256(bytesOf(text))).slice(0, 16));
+        return app;
+    };
     try {
         const listed = await callApi(worker, bucket, { action: 'app-update-versions', force: true }, env);
         assert.equal(listed.response.status, 200, listed.payload.error);
@@ -314,12 +330,14 @@ async function testMirrorUpdateAndRollback(version180, version181) {
         assert.equal(bucket.keys(`${APP_UPDATE_PREFIX}/${freshSlot}/`).length, 1, 'a fresh slot may still be mid-update and must stay');
         await bucket.delete(`${APP_UPDATE_PREFIX}/${freshSlot}/assets/js/app.js`);
         assert.equal(bucket.json(APP_UPDATE_MANIFEST_KEY).current.upstreamSha, version180.entry.commit);
+        const firstApp = await currentApp();
 
         const second = await callApi(worker, bucket, { action: 'app-update-apply', target: '1.8.1' }, env);
         assert.equal(second.response.status, 200, second.payload.error);
         const applied = bucket.json(APP_UPDATE_MANIFEST_KEY);
         assert.equal(applied.current.upstreamSha, version181.entry.commit);
         assert.equal(applied.previous.upstreamSha, version180.entry.commit);
+        assert.notEqual(await currentApp(), firstApp);
         assert.match(
             bucket.text(`${APP_UPDATE_PREFIX}/${applied.current.slot}/assets/js/app.js`),
             /RPH_R2_FLUSH_PERSISTENCE/
@@ -333,6 +351,7 @@ async function testMirrorUpdateAndRollback(version180, version181) {
         const rollback = await callApi(worker, bucket, { action: 'app-update-rollback' }, env);
         assert.equal(rollback.response.status, 200, rollback.payload.error);
         assert.equal(bucket.json(APP_UPDATE_MANIFEST_KEY).current.upstreamSha, version180.entry.commit);
+        assert.equal(await currentApp(), firstApp);
         assert(mirror.requests.includes('/manifest.json'));
         assert(mirror.requests.some((item) => item.includes(`/snapshots/1.8.1/${version181.entry.commit}/`)));
         assert(calls.every((item) => item.startsWith(mirror.baseUrl)), `non-mirror request observed: ${calls.join(', ')}`);
@@ -531,6 +550,9 @@ async function testDowngradeAcross207Blocked() {
         assert.equal(rollback.payload.code, 'RP_HUB_APP_DOWNGRADE_BLOCKED');
         assert.match(rollback.payload.error, /不能换回/);
         assert.equal(blockedRollback.text(APP_UPDATE_MANIFEST_KEY), before, 'a blocked rollback must not switch versions');
+        // 回退前的预检也要拦，不然点了确认才被拒。
+        const precheck = await callApi(worker, blockedRollback, { action: 'app-update-check', localOnly: true }, env);
+        assert.equal(precheck.payload.code, 'RP_HUB_APP_DOWNGRADE_BLOCKED');
 
         const allowedRollback = await seeded('2.0.6', '2.0.5');
         const rolledBack = await callApi(worker, allowedRollback, { action: 'app-update-rollback' }, env);

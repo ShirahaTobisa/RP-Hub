@@ -52,7 +52,10 @@ try {
     const page = await context.newPage();
     page.on('pageerror', (error) => errors.push(error.message));
     // 测试不碰真的万相广场：内嵌广场的页面和本站代查都换成假的。官方 2.0.6 和 2.0.7 的广场域名不一样，两个都拦。
-    await page.route(/^https:\/\/rphforum\.(sta1n\.cn|zeabur\.app)\//, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>plaza</title>' }));
+    // 切换视图会先请求广场首页。让占位导航保持原文档，避免 Chrome 在跨进程切换时吞掉紧接着的卡片导航。
+    await page.route(/^https:\/\/rphforum\.(sta1n\.cn|zeabur\.app)\//, (route) => new URL(route.request().url()).pathname === '/'
+        ? route.fulfill({ status: 204 })
+        : route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>plaza</title>' }));
     await page.route('**/api/rp-sync', (route) => {
         const body = route.request().postDataJSON();
         if (body?.action !== 'forum-cards') return route.continue();

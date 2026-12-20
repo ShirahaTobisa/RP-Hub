@@ -472,7 +472,26 @@ function getAppUpdateManifestPutOptions(object) {
     };
 }
 
-async function handleAppUpdateCheck(bucket, env) {
+async function handleAppUpdateCheck(bucket, env, body = {}) {
+    // 回退只依赖本站的版本槽。确认前取一次清单，网络重试沿用同一对槽和同一个清单版本。
+    if (body.localOnly === true) {
+        const { manifest, object } = await getAppliedAppUpdateManifestState(bucket);
+        const current = getManifestCurrent(manifest);
+        const previous = getManifestPrevious(manifest);
+        if (!previous) return error('没有可回退的上一版。', 409);
+        if (!hasCurrentAppPatchRevision(previous)) {
+            return error('上一版与当前程序不兼容，无法回退。', 409, { code: 'RP_HUB_APP_ROLLBACK_PATCH_MISMATCH' });
+        }
+        const downgrade = blockAppDowngrade(current?.upstreamTag, previous.upstreamTag);
+        if (downgrade) return downgrade;
+        return json({
+            ok: true,
+            expectedSlot: current ? getStoredAppUpdateSlot(current, 'current') : '',
+            targetSlot: getStoredAppUpdateSlot(previous, 'previous'),
+            targetTag: getStoredVersionRef(previous),
+            expectedEtag: object.etag
+        });
+    }
     const [releaseResult, applied, bundledVersion] = await Promise.all([
         getConfiguredReleaseVersions(bucket, env),
         getAppliedAppUpdateManifest(bucket),
@@ -959,11 +978,30 @@ async function handleAppUpdateVersions(bucket, env, body = {}) {
     return json({ ok: true, versions: result.versions, cache: result.cache });
 }
 
-async function handleAppUpdateRollback(bucket) {
+function appRollbackResult(version) {
+    const ref = getStoredVersionRef(version);
+    return json({ ok: true, rolledBackTo: { tag: ref, sha: ref, shortSha: ref.slice(0, 16) } });
+}
+
+async function handleAppUpdateRollback(bucket, body = {}) {
     const manifestState = await getAppliedAppUpdateManifestState(bucket);
     const applied = manifestState.manifest;
     const current = getManifestCurrent(applied);
     const previous = getManifestPrevious(applied);
+    const currentSlot = current ? getStoredAppUpdateSlot(current, 'current') : '';
+    const previousSlot = previous ? getStoredAppUpdateSlot(previous, 'previous') : '';
+    const conflict = () => error('程序版本已在其他页面切换，请重新检查更新。', 409, {
+        code: 'RP_HUB_APP_UPDATE_CONFLICT'
+    });
+    // 已打开的旧页面不发槽号。首次照常回退，重复请求只读结果，刷新后的页面可指定反向回退。
+    const legacy = !Object.hasOwn(body, 'expectedSlot') && !Object.hasOwn(body, 'targetSlot') && !Object.hasOwn(body, 'expectedEtag');
+    if (hasCurrentAppPatchRevision(current) && (legacy ? applied.legacyRollback : body.targetSlot === currentSlot)) {
+        return appRollbackResult(current);
+    }
+    if (!legacy && (body.expectedSlot !== currentSlot || !previousSlot || body.targetSlot !== previousSlot
+        || (body.expectedEtag !== undefined && body.expectedEtag !== manifestState.object?.etag))) {
+        return conflict();
+    }
     if (!previous) return error('没有可回退的上一版。', 409);
     if (!hasCurrentAppPatchRevision(previous)) {
         return error('上一版与当前程序不兼容，无法回退。', 409, {
@@ -977,6 +1015,7 @@ async function handleAppUpdateRollback(bucket) {
         upstreamRepo: UPSTREAM_REPO,
         upstreamBranch: UPSTREAM_BRANCH,
         updatedAt: Date.now(),
+        ...(legacy ? { legacyRollback: true } : {}),
         current: withStoredAppUpdateSlot(previous, 'previous'),
         previous: withStoredAppUpdateSlot(current, 'current')
     };
@@ -988,33 +1027,13 @@ async function handleAppUpdateRollback(bucket) {
             getAppUpdateManifestPutOptions(manifestState.object)
         );
     } catch (err) {
-        const observed = await getAppliedAppUpdateManifest(bucket).catch(() => null);
-        const observedCurrent = getManifestCurrent(observed);
-        const observedPrevious = getManifestPrevious(observed);
-        const observedPreviousSlot = observedPrevious
-            ? getStoredAppUpdateSlot(observedPrevious, 'previous')
-            : null;
-        if (
-            getStoredAppUpdateSlot(observedCurrent, 'current') !== manifest.current.slot
-            || observedPreviousSlot !== (manifest.previous?.slot || null)
-        ) {
-            throw err;
-        }
-        committedObject = true;
+        const observed = getActiveManifestCurrent(await getAppliedAppUpdateManifest(bucket).catch(() => null));
+        if (observed && getStoredAppUpdateSlot(observed, 'current') === previousSlot) return appRollbackResult(observed);
+        throw err;
     }
-    if (!committedObject) {
-        return error('程序版本已在其他页面切换，请重新检查更新。', 409, {
-            code: 'RP_HUB_APP_UPDATE_CONFLICT'
-        });
-    }
-
-    return json({
-        ok: true,
-        rolledBackTo: {
-            tag: previous.upstreamTag || getStoredVersionRef(previous),
-            sha: getStoredVersionRef(previous),
-            shortSha: getStoredVersionRef(previous).slice(0, 16)
-        }
-    });
+    if (committedObject) return appRollbackResult(previous);
+    // 两个相同请求同时读到旧清单，后提交的 CAS 失败时检查目标是否已生效。
+    const observed = getActiveManifestCurrent(await getAppliedAppUpdateManifest(bucket));
+    return observed && getStoredAppUpdateSlot(observed, 'current') === previousSlot ? appRollbackResult(observed) : conflict();
 }
 

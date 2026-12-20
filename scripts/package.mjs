@@ -243,6 +243,19 @@ function listFiles(root) {
     return files;
 }
 
+function writeBundledAppAssetHashes(worker, stageRoot) {
+    const placeholder = 'const BUNDLED_APP_ASSET_HASHES = {};';
+    if (worker.split(placeholder).length !== 2) throw new Error('Expected exactly one BUNDLED_APP_ASSET_HASHES placeholder.');
+    const hashes = {};
+    for (const file of listFiles(path.join(stageRoot, 'assets')).sort()) {
+        const name = path.relative(stageRoot, file).split(path.sep).join('/');
+        if (/^assets\/(?:js\/[\w.-]+\.js|css\/[\w.-]+\.css)$/.test(name)) {
+            hashes[name] = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+        }
+    }
+    return worker.replace(placeholder, `const BUNDLED_APP_ASSET_HASHES = ${JSON.stringify(hashes)};`);
+}
+
 function scanForSensitiveValues(root) {
     const findings = [];
     const textExtensions = new Set(['.css', '.html', '.js', '.toml']);
@@ -371,7 +384,10 @@ function buildDist(distRoot, version, upstream = null) {
         }
         if (upstream) copyUpstream(upstream, stageRoot);
 
-        const workerSource = writeUpstreamVersion(fs.readFileSync(path.join(sourceRoot, '_worker.js'), 'utf8'), upstream);
+        const workerSource = writeBundledAppAssetHashes(
+            writeUpstreamVersion(fs.readFileSync(path.join(sourceRoot, '_worker.js'), 'utf8'), upstream),
+            stageRoot
+        );
         const patcherSource = fs.readFileSync(path.join(sourceRoot, 'DB', 'app-patches.mjs'), 'utf8');
         const bundledWorker = rewriteWorkerAssetVersions(
             writeReleaseVersion(inlineAppPatcher(workerSource, patcherSource), version),

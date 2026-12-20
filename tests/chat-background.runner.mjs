@@ -9,6 +9,8 @@ const jobs = new Map();
 const errors = [];
 let starts = 0, postRequests = 0, stops = 0, healthChecks = 0, healthStatus = 200, missingGets = 0, deniedStops = 0;
 let heartbeatReads = false, heartbeatGets = 0, serviceAvailable = true;
+let prepareJob;
+const pageBytes = 128 * 1024;
 const requested = [];
 page.on('pageerror', error => errors.push(error.message));
 page.on('request', request => requested.push(new URL(request.url()).pathname));
@@ -41,6 +43,16 @@ async function send(text, expected) {
     await page.evaluate(value => { vm().userInput = value; vm().sendMessage(); }, text);
     return until(() => jobs.size === expected && [...jobs.values()].at(-1), `job ${expected}`);
 }
+const pendingJobs = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const db = indexedDB.open('RPHubBackgroundChat');
+    db.onsuccess = () => {
+        const request = db.result.transaction('jobs').objectStore('jobs').getAll();
+        request.onsuccess = () => resolve(request.result.map(record => record.job.id));
+        request.onerror = () => reject(request.error);
+        db.result.close();
+    };
+    db.onerror = () => reject(db.error);
+}));
 
 try {
     await context.route('**/api/rp-chat-jobs**', async route => {
@@ -67,10 +79,12 @@ try {
             assert.ok(Array.isArray(body.headers));
             assert.ok(request.postDataJSON().model);
             if (!job) {
-                job = { id, state: 'running', bytes: Buffer.alloc(0) };
+                job = { id, state: 'running', bytes: Buffer.alloc(0), reads: [] };
+                prepareJob?.(job);
                 jobs.set(id, job);
                 starts++;
             }
+            if (job.holdResponse) await job.holdResponse.promise;
             return route.fulfill({ status: 202, json: { ok: true, state: job.state } });
         }
         assert.ok(job, `unknown task ${id}`);
@@ -88,9 +102,14 @@ try {
             job.bytes = Buffer.concat([job.bytes, Buffer.from(': heartbeat\n\n')]);
         }
         const offset = Number(url.searchParams.get('offset') || 0);
+        job.reads.push(offset);
+        if (job.deniedOffset === offset) return route.fulfill({ status: 401, json: { ok: false, error: '同步密码错误' } });
+        if (job.unavailable) return route.fulfill({ status: 503, json: { ok: false, error: '服务暂不可用' } });
+        const nextOffset = Math.min(job.bytes.length, offset + pageBytes);
         return route.fulfill({ json: { ok: true, state: job.state, status: 200,
-            headers: [['content-type', 'text/event-stream']], offset, nextOffset: job.bytes.length,
-            data: job.bytes.subarray(offset).toString('base64') } });
+            headers: [['content-type', 'text/event-stream']], offset, nextOffset, error: job.error,
+            ...(job.legacy ? {} : { hasMore: nextOffset < job.bytes.length }),
+            data: job.bytes.subarray(offset, nextOffset).toString('base64') } });
     });
     await page.addInitScript(() => {
         window.vm = () => { const app = document.querySelector('#app').__vue_app__; return (app._instance || app._container._vnode.component).proxy; };
@@ -105,6 +124,7 @@ try {
             ['rp_hub_character_index', { order: [uuid] }],
             ['rp_hub_character_' + uuid, { uuid, name: '角色', first_mes: '开场', worldInfo: [], regexScripts: [], uiTemplates: [] }],
             ['rp_hub_chat_' + uuid, [{ id: 'greeting', role: 'assistant', content: '开场' }]],
+            ['rp_hub_token_usage_history', [{ timestamp: 1, type: 'chat', totalTokens: 3 }]],
             ['rp_hub_settings', { autoFetchModels: false, apiUrl: base + '/v1', apiKey: 'fixture', model: 'fixture', stream: true }],
             ['rp_hub_user', user], ['rp_hub_user_profiles', [user]], ['rp_hub_active_profile_id', user.uuid], ['rp_hub_last_active_char', 0]
         ]);
@@ -243,20 +263,131 @@ try {
     console.log('PASS failed health checks preserve input and conversation for send and retry');
 
     healthStatus = 200;
-    const fifth = await send('第五轮', 5);
-    append(fifth, { content: '登录失效前的半截回复' });
+    for (const [label, deniedOffset, legacy] of [['首屏失效', 0], ['次屏失效', pageBytes], ['旧版次屏失效', pageBytes, true], ['连续接收']]) {
+        const priorUsage = await page.evaluate(() => vm().tokenUsageHistory.length);
+        const usage = { prompt_tokens: 20, completion_tokens: jobs.size, total_tokens: 20 + jobs.size };
+        const previousStarts = starts, previousPosts = postRequests;
+        prepareJob = job => {
+            Object.assign(job, { deniedOffset, legacy });
+            append(job, { content: label + '第一段' });
+            // 旧服务用例把用量放在中断前，省去 [DONE]，让页面一直读到旧协议的空包。
+            if (legacy) job.bytes = Buffer.concat([job.bytes, Buffer.from(`data: ${JSON.stringify({ choices: [], usage })}\n\n`)]);
+            job.bytes = Buffer.concat([job.bytes, Buffer.from(':' + 'x'.repeat(pageBytes - job.bytes.length - 3) + '\n\n')]);
+            append(job, { content: '第二段' }, 'stop');
+            if (legacy) job.state = 'done';
+            else complete(job, usage);
+        };
+        const job = await send(label, jobs.size + 1);
+        prepareJob = null;
+        if (deniedOffset !== undefined) {
+            await until(() => job.reads.includes(deniedOffset), label);
+            await page.waitForFunction(() => !vm().isConversationBusy && (vm().chatHistory.at(-1).responseError || vm().chatHistory.at(-1).rphBackgroundError));
+            assert.deepEqual(await pendingJobs(), [job.id]);
+            if (deniedOffset) assert.equal(await page.evaluate(() => vm().chatHistory.at(-1).content), label + '第一段');
+            job.deniedOffset = undefined;
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await waitReady();
+        }
+        await page.waitForFunction(value => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === value, label + '第一段第二段');
+        assert.deepEqual(await pendingJobs(), []);
+        assert.deepEqual(await page.evaluate(value => vm().chatHistory.filter(item => item.role === 'assistant' && item.content.startsWith(value)).map(item => item.content), label),
+            [label + '第一段第二段']);
+        assert.deepEqual(await page.evaluate(() => [vm().tokenUsageHistory.length, vm().tokenUsageHistory[0].totalTokens]), [priorUsage + 1, usage.total_tokens]);
+        assert.equal(starts, previousStarts + 1);
+        assert.equal(postRequests, previousPosts + 1);
+        const failedReads = deniedOffset === undefined ? [] : deniedOffset === 0 ? [0] : [0, pageBytes];
+        assert.deepEqual(job.reads, [...failedReads, 0, pageBytes, ...(legacy ? [job.bytes.length] : [])]);
+    }
+    console.log('PASS 128 KiB pages resume after 401 on either page with one complete reply, model request and usage record, including legacy EOF');
+
+    const interrupted = await send('后台重启', jobs.size + 1);
+    append(interrupted, { content: '已落盘' });
+    const persistedBytes = interrupted.bytes;
+    append(interrupted, { content: '和页面已收到的后半段' });
+    await page.waitForFunction(() => vm().chatHistory.at(-1)?.content === '已落盘和页面已收到的后半段');
+    assert.equal(await page.evaluate(() => RPH_R2_SAVE_CHAT_HISTORY()), true);
+    Object.assign(interrupted, { bytes: persistedBytes, state: 'interrupted', error: '后台生成已中断，请重新生成' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitReady();
+    await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.responseError);
+    assert.equal(await page.evaluate(() => vm().chatHistory.at(-1).content), '已落盘和页面已收到的后半段');
+    assert.equal(await page.evaluate(() => vm().chatHistory.at(-1).responseError), interrupted.error);
+    assert.deepEqual(await pendingJobs(), []);
+    console.log('PASS restart retains the longer reply saved by the page and reports the interruption separately');
+
+    const openPanel = async () => {
+        await setView('settings');
+        await toggleRow.locator('button', { hasText: '后台任务' }).click();
+    };
+    const panel = page.locator('[data-rph-workshop-panel-body]');
+    await page.clock.install({ time: Date.now() });
+    const previousPosts = postRequests;
+    prepareJob = job => {
+        job.holdResponse = Promise.withResolvers();
+        job.unavailable = true;
+        append(job, { content: '原任务完成' }, 'stop');
+        complete(job, { prompt_tokens: 20, completion_tokens: 11, total_tokens: 31 });
+    };
+    const delayed = await send('回包超时', jobs.size + 1);
+    prepareJob = null;
+    const expectUnavailable = async action => {
+        const response = page.waitForResponse(res => res.url().includes(delayed.id + '?offset=0') && res.status() === 503);
+        await action();
+        await (await response).finished();
+    };
+    // 服务已创建任务，但 POST 直到页面超时也没有回包。后续查询持续 503。
+    await expectUnavailable(() => page.clock.fastForward(12500));
+    delayed.holdResponse.resolve();
+    await expectUnavailable(() => page.clock.fastForward(3500));
+    await page.clock.fastForward(3500);
+    assert.equal(delayed.reads.length, 2, 'second failure should delay polling for six seconds');
+    await expectUnavailable(() => page.clock.fastForward(3000));
+    await cdp.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await page.waitForFunction(() => !navigator.onLine);
+    await page.clock.fastForward(60000);
+    assert.equal(delayed.reads.length, 3);
+    await expectUnavailable(() => cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }));
+    delayed.unavailable = false;
+    await openPanel();
+    await panel.getByRole('button', { name: '重新接收' }).click();
+    await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === '原任务完成');
+    assert.equal(delayed.reads.length, 5);
+    assert.equal(postRequests, previousPosts + 1);
+    await page.locator('[data-rph-workshop-panel-close]').click();
+    await setView('chat');
+    console.log('PASS timed-out POST probes the original job, backs off on 503, pauses offline and resumes online or manually');
+
+    const attempts = [];
+    const dropFirst = route => {
+        const request = route.request();
+        attempts.push([request.method(), new URL(request.url()).pathname, request.headers()['x-rph-chat-token']]);
+        if (attempts.length === 1) return route.abort('timedout');
+        if (attempts.length === 2) return route.fulfill({ status: 404, json: { ok: false, error: '任务不存在' } });
+        return route.fallback();
+    };
+    await page.route('**/api/rp-chat-jobs/**', dropFirst);
+    prepareJob = job => { append(job, { content: '重传完成' }, 'stop'); complete(job, { total_tokens: 32 }); };
+    const resending = send('首次未送达', jobs.size + 1);
+    await until(() => attempts.length >= 2, 'check missing job');
+    await page.clock.fastForward(3500);
+    await resending;
+    prepareJob = null;
+    await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === '重传完成');
+    await page.unroute('**/api/rp-chat-jobs/**', dropFirst);
+    assert.deepEqual(attempts.map(([method]) => method), ['POST', 'GET', 'POST', 'GET']);
+    assert.equal(new Set(attempts.map(([, path, token]) => path + token)).size, 1);
+    console.log('PASS only a 404 probe permits retransmission with the original job ID and token');
+
+    const expired = await send('过期登录', jobs.size + 1);
+    const backgroundPosts = postRequests;
+    append(expired, { content: '登录失效前的半截回复' });
     await page.waitForFunction(() => vm().chatHistory.at(-1)?.content === '登录失效前的半截回复');
     assert.equal(await page.evaluate(() => RPH_R2_SAVE_CHAT_HISTORY()), true);
     await page.evaluate(() => localStorage.setItem('rp_hub_sync_password_v1', 'expired-password'));
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitReady();
-    const openPanel = async () => {
-        await setView('settings');
-        await toggleRow.locator('button', { hasText: '后台任务' }).click();
-    };
     await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.some(item => item.rphBackgroundError));
     await openPanel();
-    const panel = page.locator('[data-rph-workshop-panel-body]');
     await panel.getByText(/接收失败：同步密码错误/).waitFor();
     assert.ok(!await panel.textContent().then(text => text.includes('切回该角色和分支后接收')));
     assert.equal(await panel.locator('.settings-toggle-input').count(), 0, 'the switch lives on the settings page');
@@ -295,8 +426,8 @@ try {
         await page.waitForFunction(() => !vm().isConversationBusy && vm().chatHistory.at(-1)?.content === '普通聊天正常回复');
     }
     assert.equal(directRequests, 2, 'stopping locally must unlock sending immediately and after reload');
-    assert.equal(postRequests, 5, 'ordinary chat must not start another background task');
-    assert.equal(fifth.state, 'running', 'failed stop must not be reported as server cancellation');
+    assert.equal(postRequests, backgroundPosts, 'ordinary chat must not start another background task');
+    assert.equal(expired.state, 'running', 'failed stop must not be reported as server cancellation');
     assert.equal(await page.evaluate(() => vm().chatHistory.some(item => item.content === '登录失效前的半截回复')), true);
     assert.deepEqual(errors, []);
     console.log('PASS rejected stop unlocks local chat, retains partial text, and switching off falls back to ordinary chat');

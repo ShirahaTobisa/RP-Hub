@@ -2924,7 +2924,8 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         let report;
         try { report = await api('/image/api/storage'); } catch (_) { return; }
         try { localStorage.setItem(CHECK_KEY, String(Date.now())); } catch (_) { /* storage blocked */ }
-        if (!report.over || !report.cleanup.count) return;
+        const plan = report.cleanup;
+        if (!report.over || !plan.count || !plan.versions || !plan.batchSize) return;
         const ok = await window.RPHubUI.confirm({
             title: '清理图片',
             message: `已用 ${report.totalHuman}，超过清理上限 ${report.limitHuman}。将删除最早的 ${report.cleanup.count} 张图片，释放 ${report.cleanup.human}，删除后无法恢复。`,
@@ -2935,14 +2936,18 @@ year 2025, textless version, {{petite,loli}}, Petite figure, no text, The image 
         if (!ok) return;
         let deleted = 0;
         try {
-            for (let round = 0; round < 50; round += 1) {
-                const result = await api('/image/api/storage/cleanup', { method: 'POST', body: '{}' });
+            let over = false;
+            for (let round = 0; round < 50 && deleted < plan.count; round += 1) {
+                const end = deleted + plan.batchSize;
+                const body = JSON.stringify({ keys: plan.keys.slice(deleted, end), versions: plan.versions.slice(deleted, end) });
+                const result = await api('/image/api/storage/cleanup', { method: 'POST', body });
                 deleted += result.deletedCount;
+                over = result.over || result.remaining > 0;
                 if (!result.remaining || !result.deletedCount) break;
             }
-            window.RPHubUI.toast(`已清理 ${deleted} 张图片`, { kind: 'success' });
+            window.RPHubUI.toast(`已清理 ${deleted} 张图片${over ? '，仍超出上限，请到图片管理重新确认。' : ''}`, { kind: 'success' });
         } catch (error) {
-            window.RPHubUI.toast(`清理失败：${error.message}`, { kind: 'error' });
+            window.RPHubUI.toast(`已清理 ${deleted} 张图片。${error.message}`, { kind: 'error' });
         }
     }
 

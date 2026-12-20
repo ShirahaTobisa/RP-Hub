@@ -141,12 +141,12 @@ async function handleSelfUpdateStatus(env) {
     });
 }
 
-// 2026.12.11 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
+// 2026.12.13 及更早的测试版读不全官方 2.0.7 的聊天和角色卡，站点用上 2.0.7 以后不能换回去；认不出是哪一版的部署也按旧的算。
 async function blockReleaseBeforePagedChats(env, tag) {
-    if (tag && compareReleaseVersions(tag, '2026.12.11') > 0) return null;
+    if (tag && compareReleaseVersions(tag, '2026.12.13') > 0) return null;
     const { manifest } = await getAppliedAppUpdateManifestState(getBucket(env));
     return usesPagedChats(await getActiveAppTag(getManifestCurrent(manifest), env))
-        ? error('站点已经在用官方 2.0.7，2026.12.11 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
+        ? error('站点已经在用官方 2.0.7，2026.12.13 及更早的测试版读不全它存的聊天和角色卡，不能换回去。', 409, { code: 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED' })
         : null;
 }
 

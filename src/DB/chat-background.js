@@ -49,7 +49,9 @@
                 if (mountError) throw mountError;
                 if (!mounted) return;
                 if (!ctx.hooks.has('requestTrackedChatCompletion')) throw new Error('与当前官方版本不兼容');
-                const response = await fetch('assets/js/api-utils.js?v=' + Date.now());
+                const apiUrl = new URL('assets/js/api-utils.js', document.baseURI);
+                const loaded = Array.from(document.scripts).find(script => script.src.startsWith(apiUrl.href + '?v='));
+                const response = await fetch(loaded?.src || apiUrl.href + '?v=' + Date.now());
                 if (!response.ok) throw new Error('HTTP ' + response.status);
                 let source = await response.text();
                 const timer = /timer = setTimeout\(\(\) => \{ timedOut = true; controller\.abort\(\); \}, (?:options\.timeoutMs \?\? )?120000\);/g;
@@ -102,14 +104,21 @@
         const remove = async record => { await stored('delete', record.id); records.delete(record.id); };
         const abortError = () => new DOMException('Aborted', 'AbortError');
         const pendingHere = () => [...records.values()].find(record => record.scope === scope() && !record.saved && !record.stopRequested);
-        const wait = (ms, signal) => new Promise((resolve, reject) => {
-            const finish = () => { signal?.removeEventListener('abort', abort); resolve(); };
-            const timer = setTimeout(finish, ms);
-            const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(abortError()); };
-            if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+        const wait = (ms, signal, generation) => new Promise((resolve, reject) => {
+            const finish = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', finish);
+                if (generation) generation.retryNow = null;
+                if (signal?.aborted) reject(abortError()); else resolve();
+            };
+            const timer = ms == null ? null : setTimeout(finish, ms);
+            if (generation) generation.retryNow = finish;
+            if (signal?.aborted) finish(); else signal?.addEventListener('abort', finish, { once: true });
         });
-        async function rpc(path, init = {}, job) {
+        async function rpc(path, init = {}, job, signal) {
             const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
+            const abort = () => controller.abort();
+            signal?.addEventListener('abort', abort, { once: true });
             try {
                 const response = await fetch(endpoint + path, {
                     ...init, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
@@ -118,19 +127,39 @@
                         'x-rp-sync-password': localStorage.getItem('rp_hub_sync_password_v1') || '',
                         ...(job ? { 'x-rph-chat-token': job.token } : {}) }
                 }).catch(() => { throw new Error('网络连接失败'); });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) throw Object.assign(new Error(data.error || '后台生成请求失败（HTTP ' + response.status + '）'), { status: response.status });
+                const data = await response.json().catch(() => null);
+                if (!response.ok || data?.ok === false) throw Object.assign(new Error(data?.error || '后台生成请求失败（HTTP ' + response.status + '）'), { status: response.status });
+                if (!data) throw new Error('后台生成响应不完整');
                 return data;
-            } finally { clearTimeout(timer); }
+            } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
         }
-        async function retry(path, init, job, signal) {
+        async function retry(path, init, generation, signal) {
+            const job = generation.record.job, creating = init.method === 'POST';
+            let probing = false, delay = 3000;
             for (;;) {
                 if (signal?.aborted) throw abortError();
-                if (init.method === 'POST' && Date.now() - job.startedAt > 30 * 60 * 1000) throw Object.assign(new Error('发送超时，请重新发送'), { status: 408 });
-                try { return await rpc(path, init, job); }
-                catch (error) {
-                    if (error.status && error.status < 500) throw error;
-                    await wait(3000, signal);
+                if (navigator.onLine === false) { await wait(null, signal, generation); continue; }
+                if (creating && !probing && Date.now() - job.startedAt > 30 * 60 * 1000) {
+                    generation.terminal = true;
+                    throw new Error('发送超时，请重新发送');
+                }
+                try {
+                    // 创建请求丢失回包时先查原任务，查询成功就直接复用第一页。
+                    if (probing) return await rpc(path + '?offset=0', {}, job, signal);
+                    const result = await rpc(path, init, job, signal);
+                    return creating ? null : result;
+                } catch (error) {
+                    if (signal?.aborted) throw abortError();
+                    if (probing && error.status === 404) probing = false;
+                    else if (error.status && error.status < 500 && ![408, 429].includes(error.status)) {
+                        if (creating && !probing) generation.terminal = true;
+                        throw error;
+                    } else if (creating && !probing) {
+                        probing = true;
+                        continue;
+                    }
+                    await wait(delay, signal, generation);
+                    delay = Math.min(delay * 2, 300000);
                 }
             }
         }
@@ -158,15 +187,15 @@
         }
         function markSaved(generation, message) {
             const record = generation.record;
+            if (generation.failed && !generation.terminal && !message) {
+                const errorMessage = history().at(-1);
+                if (errorMessage?.role === 'system') errorMessage.rphBackgroundError = record.id;
+            }
             if (generation.failed && record.partial) {
                 if (!message) { message = clone(record.partial); history().push(message); }
                 else for (const field of ['content', 'reasoning']) {
                     if (String(record.partial[field] || '').startsWith(String(message[field] || ''))) message[field] = record.partial[field];
                 }
-            }
-            if (generation.failed && !generation.terminal) {
-                const errorMessage = history().findLast(item => item.role === 'system');
-                if (errorMessage) errorMessage.rphBackgroundError = record.id;
             }
             if (!record?.job || !generation.terminal) return;
             const target = history().find(item => item.id === record.anchorId) || message;
@@ -174,6 +203,7 @@
         }
         async function transport(generation, input, init) {
             const record = generation.record, signal = init.signal;
+            generation.terminal = generation.readFailed = false;
             if (!generation.recovering) {
                 record.job = { id: crypto.randomUUID(), startedAt: Date.now(), token: [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('') };
                 records.set(record.id, record);
@@ -189,29 +219,28 @@
             signal?.addEventListener('abort', onAbort, { once: true });
             let offset = 0, closed = false, latest, nextReadAt = 0;
             const clean = () => { signal?.removeEventListener('abort', onAbort); };
-            const read = async () => {
-                if (nextReadAt > Date.now()) await wait(nextReadAt - Date.now(), signal);
-                const result = await retry('/' + job.id + '?offset=' + offset, {}, job, signal);
-                if (result.offset !== offset || !Number.isSafeInteger(result.nextOffset) || result.nextOffset < offset) throw new Error('回复数据校验失败');
+            const accept = result => {
+                if (result.offset !== offset || !Number.isSafeInteger(result.nextOffset) || result.nextOffset < offset ||
+                    (result.hasMore && result.nextOffset === offset)) throw new Error('回复数据校验失败');
                 // 持续出字也按间隔补收，避免把免费请求额度花在紧密轮询上；大段积压结果立即取完。
-                nextReadAt = result.state === 'running' && result.nextOffset - offset < 128 * 1024
+                nextReadAt = result.state === 'running' && !result.hasMore && result.nextOffset - offset < 128 * 1024
                     ? Date.now() + (document.hidden ? 5000 : 1000) : 0;
                 latest = result;
                 generation.lastState = result.state;
                 return result;
             };
+            const read = async () => {
+                if (nextReadAt > Date.now()) await wait(nextReadAt - Date.now(), signal);
+                return accept(await retry('/' + job.id + '?offset=' + offset, {}, generation, signal));
+            };
             try {
                 if (signal?.aborted) { onAbort(); throw abortError(); }
                 if (!generation.recovering) {
                     const headers = [...new Headers(init.headers)];
-                    try {
-                        await retry('/' + job.id, { method: 'POST', body: init.body,
-                            headers: { 'x-rph-chat-request': encodeURIComponent(JSON.stringify({ url: typeof input === 'string' ? input : input.url, headers })) }
-                        }, job, signal);
-                    } catch (error) {
-                        if (error.status >= 400 && error.status < 500) generation.terminal = true;
-                        throw error;
-                    }
+                    const first = await retry('/' + job.id, { method: 'POST', body: init.body,
+                        headers: { 'x-rph-chat-request': encodeURIComponent(JSON.stringify({ url: typeof input === 'string' ? input : input.url, headers })) }
+                    }, generation, signal);
+                    if (first) accept(first);
                 }
                 while (!latest?.status) {
                     await read();
@@ -232,10 +261,9 @@
                                 for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
                                 if (packet.nextOffset !== offset + bytes.byteLength) throw new Error('回复数据校验失败');
                                 offset = packet.nextOffset;
-                                if (packet.state !== 'running') generation.terminal = true;
                                 if (bytes.length) controller.enqueue(bytes);
-                                // 一次轮询可能只取到结果的一部分，终态也要继续取到空包。
-                                if (packet.state !== 'running' && !bytes.length) {
+                                // 任务生成完毕时仍可能有下一页。旧服务没有 hasMore，继续读到空包。
+                                if (packet.state !== 'running' && (packet.hasMore === false || !bytes.length)) {
                                     generation.terminal = true; closed = true; clean();
                                     if (packet.state === 'failed' || packet.state === 'interrupted') controller.error(new Error(packet.error || '后台生成失败'));
                                     else controller.close();
@@ -244,10 +272,10 @@
                                 if (bytes.length) return;
                                 await wait(document.hidden ? 5000 : 1000, signal);
                             }
-                        } catch (error) { closed = true; clean(); controller.error(error); }
+                        } catch (error) { generation.readFailed = true; closed = true; clean(); controller.error(error); }
                     },
-                    cancel() { closed = true; clean(); generation.terminal = latest?.state === 'done' || generation.terminal; }
-                }), { status: latest.status, headers: latest.headers });
+                    cancel() { closed = true; clean(); }
+                }, { highWaterMark: 0 }), { status: latest.status, headers: latest.headers });
             } catch (error) {
                 clean();
                 if (error.status === 404 || signal?.aborted) generation.terminal = true;
@@ -297,7 +325,12 @@
                     text.textContent = '「' + record.characterName + '」' + message;
                 });
                 const check = async () => {
-                    try { await checkService(); status.textContent = ''; await recover(); }
+                    try {
+                        await checkService();
+                        status.textContent = '';
+                        if (active?.retryNow && active.record === pendingHere()) active.retryNow();
+                        else await recover();
+                    }
                     catch (error) { status.textContent = error.message; const record = pendingHere(); if (record) record.lastError = error.message; }
                     refreshRows();
                 };
@@ -379,7 +412,7 @@
                         if (restored) {
                             if (!compatible(restored)) return;
                             const messages = history(), index = messages.findIndex(item => item.id === record.messageId);
-                            if (index >= 0 && !record.partial) { record.partial = clone(messages[index]); await persist(record); }
+                            if (index >= 0) { record.partial = clone(messages[index]); await persist(record); }
                             if (!compatible(restored) || slot.cancelled) return;
                             if (record.baseAssistant) {
                                 if (index < 0) return;
@@ -416,6 +449,7 @@
         ctx.app.watch(scope, resume);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
         window.addEventListener('online', () => {
+            active?.retryNow?.();
             for (const record of records.values()) if (record.stopRequested && !record.stopAcknowledged) void stop(record);
             resume();
         });
@@ -439,17 +473,16 @@
                     let result;
                     try {
                         result = await request({ ...requestOptions, onUsage(usage, metrics) {
-                            const key = 'rph-background-' + generation.record.job?.id;
+                            // 官方在异常退出时也回调用量。分页中断且还没收到用量时，等补收后再记。
+                            if (!usage && generation.readFailed && !generation.terminal) return;
+                            const job = generation.record.job;
                             const ledger = ctx.app.get('tokenUsageHistory');
-                            // 旧数据是把这条记录的 id 改成任务记号，一并认
-                            if (ledger?.some(item => item.rphJob === key || item.id === key)) return;
+                            const usageId = job.usageId || 'rph-background-' + job.id;
+                            if (ledger?.some(item => item.id === usageId)) return;
+                            const prior = ledger?.[0];
                             onUsage?.(usage, metrics);
-                            // 给原生刚记的这条打上任务记号，重载回放能认出它。官方 2.0.7 起每条用量按 id 单独存盘，
-                            // 所以不改 id，带着记号补存一次（更早的版本没有这个方法，记号跟着下一次整表保存）。
-                            if (ledger?.[0]) {
-                                ledger[0].rphJob = key;
-                                window.RPHubStorage?.saveUsageRecord?.(ledger[0])?.catch(console.error);
-                            }
+                            // 官方在回调中就快照存盘，保留原生记录 ID 供重载后去重。
+                            if (ledger?.[0] && ledger[0] !== prior) job.usageId = ledger[0].id;
                         } });
                     } catch (error) {
                         generation.failed = true;

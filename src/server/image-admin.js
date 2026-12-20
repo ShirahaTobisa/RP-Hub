@@ -117,8 +117,8 @@ function buildImageLibrary(objects) {
 
 async function writeImageTombstone(bucket, object, reason = 'manual-delete') {
     const parsed = parseImageObjectKey(object.key);
-    if (!parsed) return;
-    await bucket.put(
+    if (!parsed) return 0;
+    const record = await bucket.put(
         createImageDeletedKey(parsed.characterName, parsed.checksum),
         JSON.stringify({
             key: object.key,
@@ -128,6 +128,7 @@ async function writeImageTombstone(bucket, object, reason = 'manual-delete') {
         }),
         { httpMetadata: { contentType: 'application/json; charset=utf-8' } }
     );
+    return record.size;
 }
 
 // ---- 测试版生图设置（存在 R2，不进 RPH 设置数据）与 R2 存储管理 ----
@@ -202,16 +203,22 @@ const STORAGE_CATEGORIES = [
     [`${APP_UPDATE_PREFIX}/`, 'appUpdate', '程序更新文件']
 ];
 
-// 统计整个存储桶；清理计划从最旧的图开始，连同缩略图一起算，直到总量回到上限以下。
-async function buildStorageReport(bucket) {
+function imageCleanupVersion(object) {
+    return object.version || (object.etag && object.uploaded ? `${object.etag}:${new Date(object.uploaded).getTime()}` : '');
+}
+
+// 预览和每批执行都要核对当前用量。一次遍历同时取到待删原图和缩略图，无需再拉取图库。
+async function scanImageStorage(bucket) {
     const categories = new Map(STORAGE_CATEGORIES.map(([, id, label]) => [id, { id, label, bytes: 0, count: 0 }]));
     categories.set('other', { id: 'other', label: '其他', bytes: 0, count: 0 });
     const images = [];
-    const thumbSizes = new Map();
+    const thumbs = new Map();
     let totalBytes = 0;
+    let pages = 0;
     let cursor;
     do {
         const page = await bucket.list({ cursor, limit: 1000 });
+        pages += 1;
         for (const object of page.objects || []) {
             const size = Number(object.size || 0);
             totalBytes += size;
@@ -220,23 +227,26 @@ async function buildStorageReport(bucket) {
             category.bytes += size;
             category.count += 1;
             if (id === 'images' && parseImageObjectKey(object.key)) {
-                images.push({ key: object.key, size, uploaded: object.uploaded ? new Date(object.uploaded).getTime() : 0 });
+                images.push({ key: object.key, size, version: imageCleanupVersion(object), uploaded: object.uploaded ? new Date(object.uploaded).getTime() : 0 });
             } else if (id === 'thumbs') {
-                thumbSizes.set(object.key, size);
+                thumbs.set(object.key, { size, version: imageCleanupVersion(object) });
             }
         }
         cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     const settings = await readImageSettings(bucket);
     const limitBytes = settings.storageLimitGb * 1024 ** 3;
-    const keys = [];
+    const targets = [];
     let freed = 0;
     for (const image of images.sort((a, b) => a.uploaded - b.uploaded)) {
         if (totalBytes - freed <= limitBytes) break;
-        keys.push(image.key);
-        freed += image.size + (thumbSizes.get(createImageThumbKeyFromImageKey(image.key)) || 0);
+        const thumbKey = createImageThumbKeyFromImageKey(image.key);
+        const thumb = thumbs.get(thumbKey);
+        const size = image.size + (thumb?.size || 0);
+        targets.push({ key: image.key, size, thumbKey, version: image.version, thumbVersion: thumb?.version ?? null });
+        freed += size;
     }
-    return {
+    const report = {
         ok: true,
         totalBytes,
         totalHuman: formatBytes(totalBytes),
@@ -245,29 +255,62 @@ async function buildStorageReport(bucket) {
         limitHuman: formatBytes(limitBytes),
         over: totalBytes > limitBytes,
         categories: [...categories.values()].map((item) => ({ ...item, human: formatBytes(item.bytes) })),
-        cleanup: { keys, count: keys.length, bytes: freed, human: formatBytes(freed), enough: totalBytes - freed <= limitBytes }
+        cleanup: {
+            keys: targets.map((item) => item.key),
+            versions: targets.map((item) => [item.version, item.thumbVersion]),
+            batchSize: STORAGE_CLEANUP_BATCH,
+            count: targets.length, bytes: freed, human: formatBytes(freed), enough: totalBytes - freed <= limitBytes
+        }
     };
+    return { report, targets, pages };
 }
 
 // 先写删除记录（聊天里显示“已删除”而不是重新生成），再把原图和缩略图一次删掉；返回释放的字节数。
 async function deleteImageObjects(bucket, objects, reason) {
-    await Promise.all(objects.map((object) => writeImageTombstone(bucket, object, reason)));
+    const records = await Promise.all(objects.map((object) => writeImageTombstone(bucket, object, reason)));
     const keys = objects.flatMap((object) => object.thumbKey ? [object.key, object.thumbKey] : [object.key]);
     for (let index = 0; index < keys.length; index += 1000) await bucket.delete(keys.slice(index, index + 1000));
-    return objects.reduce((sum, object) => sum + object.size, 0);
+    return {
+        deletedBytes: objects.reduce((sum, object) => sum + object.size, 0),
+        recordBytes: records.reduce((sum, size) => sum + size, 0)
+    };
 }
 
-// 按清理计划删除一批最旧的图；剩下的由前端继续调用。
-async function runStorageCleanup(bucket) {
-    const report = await buildStorageReport(bucket);
-    const batch = new Set(report.cleanup.keys.slice(0, STORAGE_CLEANUP_BATCH));
-    const objects = (await listImageObjects(bucket)).filter((object) => batch.has(object.key));
-    const deletedBytes = await deleteImageObjects(bucket, objects, 'storage-cleanup');
+// 只允许删确认范围中仍需清理的前几张。重放、换图或别处已删时，不能用后面的图补足数量。
+async function runStorageCleanup(bucket, plan) {
+    const { keys, versions } = plan || {};
+    const stale = () => createHttpError('清理计划已变化，请到图片管理重新确认。', 409);
+    if (!Array.isArray(keys) || !keys.length || keys.length > STORAGE_CLEANUP_BATCH ||
+        !Array.isArray(versions) || keys.length !== versions.length) throw stale();
+    const { report, targets, pages } = await scanImageStorage(bucket);
+    // 50 次子请求中，还要扣掉列表、读取设置和批量删除。每张图各查一次原图和缩略图，再写一条删除记录。
+    let budget = 50 - pages - 2;
+    const objects = [];
+    for (const [index, object] of targets.slice(0, keys.length).entries()) {
+        const version = versions[index];
+        if (object.key !== keys[index] || !object.version || object.thumbVersion === '' || !Array.isArray(version) ||
+            object.version !== version[0] || object.thumbVersion !== version[1]) throw stale();
+        budget -= 3;
+        if (budget < 0) break;
+        objects.push(object);
+    }
+    if (targets.length && !objects.length) throw createHttpError('存储对象过多，请在图库中分批删除。', 503);
+    // 列表可能跨很多页，首批对象在扫描结束时已经变化。写任何删除记录前先逐个核对这批版本。
+    const checkVersion = async (key, version) => {
+        const current = await bucket.head(key);
+        if ((current ? imageCleanupVersion(current) : null) !== version) throw stale();
+    };
+    await Promise.all(objects.flatMap(object => [
+        checkVersion(object.key, object.version),
+        checkVersion(object.thumbKey, object.thumbVersion)
+    ]));
+    const { deletedBytes, recordBytes } = await deleteImageObjects(bucket, objects, 'storage-cleanup');
     return {
         ok: true,
         deletedCount: objects.length,
         deletedHuman: formatBytes(deletedBytes),
-        remaining: Math.max(0, report.cleanup.count - objects.length)
+        over: report.totalBytes - deletedBytes + recordBytes > report.limitBytes,
+        remaining: report.cleanup.count - objects.length
     };
 }
 
@@ -367,8 +410,25 @@ var crcTable=null;function crc32(bytes){if(!crcTable){crcTable=new Uint32Array(2
 function safePart(s){return String(s||'未命名').replace(/[<>:"|?*]/g,'_').replace(/[\\/]/g,'_').trim().slice(0,80)||'未命名';}
 async function exportZip(){var list=images().slice();if(!list.length||exporting)return;var total=sum(list);if(total>EXPORT_WARN_BYTES&&!await ask('导出图片','共 '+fmt(total)+'，手机上可能导出失败，建议按角色分别导出。','导出',false))return;exporting=true;renderHead();var parts=[],central=[],offset=0,enc=new TextEncoder(),now=new Date(),dosTime=(now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1),dosDate=((now.getFullYear()-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate(),counters={};try{for(var i=0;i<list.length;i++){var img=list[i];setNotice('打包中… '+(i+1)+'/'+list.length);var res=await fetch(imgUrl(img.key),{headers:{'x-rp-sync-password':pass()}});if(!res.ok)throw new Error('第 '+(i+1)+' 张下载失败：HTTP '+res.status);var bytes=new Uint8Array(await res.arrayBuffer()),folder=safePart(img.characterName);counters[folder]=(counters[folder]||0)+1;var name=enc.encode((current===ALL?folder+'/':'')+fileName(img,counters[folder]-1)),crc=crc32(bytes),head=new DataView(new ArrayBuffer(30));head.setUint32(0,0x04034b50,true);head.setUint16(4,20,true);head.setUint16(6,0x0800,true);head.setUint16(10,dosTime,true);head.setUint16(12,dosDate,true);head.setUint32(14,crc,true);head.setUint32(18,bytes.length,true);head.setUint32(22,bytes.length,true);head.setUint16(26,name.length,true);parts.push(head.buffer,name,bytes);var dir=new DataView(new ArrayBuffer(46));dir.setUint32(0,0x02014b50,true);dir.setUint16(4,20,true);dir.setUint16(6,20,true);dir.setUint16(8,0x0800,true);dir.setUint16(12,dosTime,true);dir.setUint16(14,dosDate,true);dir.setUint32(16,crc,true);dir.setUint32(20,bytes.length,true);dir.setUint32(24,bytes.length,true);dir.setUint16(28,name.length,true);dir.setUint32(42,offset,true);central.push(dir.buffer,name);offset+=30+name.length+bytes.length;}var size=0;central.forEach(function(p){size+=p.byteLength;});var end=new DataView(new ArrayBuffer(22));end.setUint32(0,0x06054b50,true);end.setUint16(8,list.length,true);end.setUint16(10,list.length,true);end.setUint32(12,size,true);end.setUint32(16,offset,true);var blob=new Blob(parts.concat(central,[end.buffer]),{type:'application/zip'}),link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=safePart(viewName())+'.zip';document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(link.href);},60000);setNotice('已导出 '+list.length+' 张图片 · '+fmt(total));}catch(e){setNotice('导出失败：'+e.message,true);}finally{exporting=false;renderHead();}}
 function bar(part,whole,cls){return '<div class="meter"><div class="meter-bar'+(cls?' '+cls:'')+'" style="width:'+Math.min(100,whole?part/whole*100:0).toFixed(2)+'%"></div></div>';}
-async function renderStorage(){gallery.innerHTML='<div class="storage empty">加载中…</div>';try{var r=await api('/image/api/storage');if(current!==STORAGE)return;var scale=Math.max(r.freeBytes,r.totalBytes),html='<div class="storage"><div class="big">'+esc(r.totalHuman)+'</div><div class="meter" style="margin-top:8px"><div class="meter-bar'+(r.over?' over':'')+'" style="width:'+Math.min(100,r.totalBytes/scale*100).toFixed(2)+'%"></div><div class="meter-limit" style="left:'+Math.min(100,r.limitBytes/scale*100).toFixed(2)+'%"></div></div><div class="meter-text">免费额度 '+fmt(r.freeBytes)+' · 清理上限 '+esc(r.limitHuman)+'（竖线）</div><h3>按类别</h3>';r.categories.filter(function(c){return c.bytes>0;}).sort(function(a,b){return b.bytes-a.bytes;}).forEach(function(c){html+='<div class="cat"><span>'+esc(c.label)+'</span>'+bar(c.bytes,r.totalBytes)+'<span class="cat-size">'+esc(c.human)+'</span></div>';});html+='<div class="cleanup">'+(r.over?'<p>已超出清理上限，可删除最早的 <b>'+r.cleanup.count+'</b> 张图片，释放 <b>'+esc(r.cleanup.human)+'</b>'+(r.cleanup.enough?'':'，删除后仍会超出上限')+'</p><button id="runCleanup" class="btn danger-fill"'+(r.cleanup.count?'':' disabled')+'>立即清理</button>':'<p>未超出清理上限</p>')+'<div class="limit-row"><label>清理上限 <input id="limitInput" class="limit-input" type="number" min="0.1" step="0.5" value="'+(Math.round(r.limitBytes/1073741824*10)/10)+'"> GB</label><button id="saveLimit" class="btn">保存</button></div></div></div>';gallery.innerHTML=html;var run=$('runCleanup');if(run)run.onclick=function(){cleanupStorage(r.cleanup.count,r.cleanup.human);};$('saveLimit').onclick=async function(){try{var res=await api('/image/api/settings',{method:'PUT',body:JSON.stringify({storageLimitGb:Number($('limitInput').value)})});setNotice('清理上限已改为 '+res.settings.storageLimitGb+' GB');renderStorage();}catch(e){setNotice('保存失败：'+e.message,true);}};}catch(e){gallery.innerHTML='<div class="storage empty">'+esc(e.message)+'</div>';}}
-async function cleanupStorage(count,human){if(!await ask('清理图片','将删除最早的 '+count+' 张图片，释放 '+human+'，删除后无法恢复。','清理'))return;try{var done=0,res;for(var i=0;i<50;i++){setNotice('清理中… 已删除 '+done+' 张');res=await api('/image/api/storage/cleanup',{method:'POST',body:'{}'});done+=res.deletedCount;if(!res.remaining||!res.deletedCount)break;}setNotice('已清理 '+done+' 张图片');data=await api('/image/api/library');cachedAll=null;renderStats();renderCharacters();renderStorage();}catch(e){setNotice('清理失败：'+e.message,true);}}
+async function renderStorage(){gallery.innerHTML='<div class="storage empty">加载中…</div>';try{var r=await api('/image/api/storage');if(current!==STORAGE)return;var scale=Math.max(r.freeBytes,r.totalBytes),html='<div class="storage"><div class="big">'+esc(r.totalHuman)+'</div><div class="meter" style="margin-top:8px"><div class="meter-bar'+(r.over?' over':'')+'" style="width:'+Math.min(100,r.totalBytes/scale*100).toFixed(2)+'%"></div><div class="meter-limit" style="left:'+Math.min(100,r.limitBytes/scale*100).toFixed(2)+'%"></div></div><div class="meter-text">免费额度 '+fmt(r.freeBytes)+' · 清理上限 '+esc(r.limitHuman)+'（竖线）</div><h3>按类别</h3>';r.categories.filter(function(c){return c.bytes>0;}).sort(function(a,b){return b.bytes-a.bytes;}).forEach(function(c){html+='<div class="cat"><span>'+esc(c.label)+'</span>'+bar(c.bytes,r.totalBytes)+'<span class="cat-size">'+esc(c.human)+'</span></div>';});html+='<div class="cleanup">'+(r.over?'<p>已超出清理上限，可删除最早的 <b>'+r.cleanup.count+'</b> 张图片，释放 <b>'+esc(r.cleanup.human)+'</b>'+(r.cleanup.enough?'':'，删除后仍会超出上限')+'</p><button id="runCleanup" class="btn danger-fill"'+(r.cleanup.count?'':' disabled')+'>立即清理</button>':'<p>未超出清理上限</p>')+'<div class="limit-row"><label>清理上限 <input id="limitInput" class="limit-input" type="number" min="0.1" step="0.5" value="'+(Math.round(r.limitBytes/1073741824*10)/10)+'"> GB</label><button id="saveLimit" class="btn">保存</button></div></div></div>';gallery.innerHTML=html;var run=$('runCleanup');if(run)run.onclick=function(){cleanupStorage(r.cleanup);};$('saveLimit').onclick=async function(){try{var res=await api('/image/api/settings',{method:'PUT',body:JSON.stringify({storageLimitGb:Number($('limitInput').value)})});setNotice('清理上限已改为 '+res.settings.storageLimitGb+' GB');renderStorage();}catch(e){setNotice('保存失败：'+e.message,true);}};}catch(e){gallery.innerHTML='<div class="storage empty">'+esc(e.message)+'</div>';}}
+async function cleanupStorage(plan){
+    if(!await ask('清理图片','将删除最早的 '+plan.count+' 张图片，释放 '+plan.human+'，删除后无法恢复。','清理'))return;
+    var done=0,res;
+    try{
+        for(var i=0;i<50&&done<plan.count;i++){
+            setNotice('清理中… 已删除 '+done+' 张');
+            var end=done+plan.batchSize;
+            var body=JSON.stringify({keys:plan.keys.slice(done,end),versions:plan.versions.slice(done,end)});
+            res=await api('/image/api/storage/cleanup',{method:'POST',body:body});
+            done+=res.deletedCount;
+            if(!res.remaining||!res.deletedCount)break;
+        }
+        setNotice('已清理 '+done+' 张图片'+(res.over||res.remaining?'，仍超出上限，请重新确认。':''));
+    }catch(e){setNotice('已清理 '+done+' 张图片。'+e.message,true);}
+    try{data=await api('/image/api/library');cachedAll=null;renderStats();renderCharacters();}
+    catch(e){setNotice('刷新图库失败：'+e.message,true);}
+    if(current===STORAGE)renderStorage();
+}
 async function load(){setNotice('');stats.textContent='加载中…';try{data=await api('/image/api/library');cachedAll=null;if(current!==ALL&&!groups().some(function(g){return g.id===current;}))current=ALL;renderStats();renderCharacters();renderGallery();syncSelectBar();}catch(e){stats.textContent='加载失败';setNotice(e.message,true);}}
 function checkAuth(p){return api('/image/api/auth-status',{method:'GET',headers:{'x-rp-sync-password':p||pass()}}).then(function(r){return r.authenticated;}).catch(function(){return false;});}
 function showApp(){authBox.classList.add('hidden');appBox.classList.remove('hidden');load();}
@@ -476,11 +536,11 @@ async function handleImageAdmin(request, env, url) {
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/storage`) {
         if (request.method !== 'GET') return error('Method not allowed.', 405);
-        return json(await buildStorageReport(bucket));
+        return json((await scanImageStorage(bucket)).report);
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/storage/cleanup`) {
         if (request.method !== 'POST') return error('Method not allowed.', 405);
-        return json(await runStorageCleanup(bucket));
+        return json(await runStorageCleanup(bucket, await request.json().catch(() => null)));
     }
     if (url.pathname === `${IMAGE_ADMIN_PATH}/api/delete`) {
         if (request.method !== 'POST') return error('Method not allowed.', 405);
@@ -494,7 +554,7 @@ async function handleImageAdmin(request, env, url) {
             || groupSet.has(object.groupId)
             || characterSet.has(object.characterName));
         const targets = matched.slice(0, STORAGE_CLEANUP_BATCH);
-        const deletedBytes = await deleteImageObjects(bucket, targets, 'manual-delete');
+        const { deletedBytes } = await deleteImageObjects(bucket, targets, 'manual-delete');
         return json({ ok: true, deletedCount: targets.length, deletedBytes, deletedHuman: formatBytes(deletedBytes), remaining: matched.length - targets.length });
     }
     return error('Not found.', 404);

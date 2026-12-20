@@ -271,7 +271,7 @@
 
     async function exportForkSnapshot() {
         updateProgress(5, '正在读取云端数据…');
-        const { remote } = await postSync({ action: 'pull-manifest' });
+        const { remote, rootEtag } = await postSync({ action: 'pull-manifest', ranges: true });
         if (remote?.snapshotFormat !== SNAPSHOT_FORMAT || !isStreamSchema(remote.schemaVersion)) throw new Error('云端暂无测试版数据，请先上传。');
         const chunkManifest = await validateStreamSnapshotManifest(remote);
         const exporter = new ForkExportLines();
@@ -331,7 +331,7 @@
         let binary = '';
         for (let index = 0; index < bloom.length; index += 0x2000) binary += String.fromCharCode(...bloom.subarray(index, index + 0x2000));
         updateProgress(85, '正在完成转换…');
-        await postSync({ action: 'fork-export-commit', expectedChecksum: remote.checksum, checksum, pages, bloom: btoa(binary) },
+        await postSync({ action: 'fork-export-commit', expectedChecksum: remote.checksum, expectedRoot: rootEtag, checksum, pages, bloom: btoa(binary) },
             { retryCount: 0, timeoutMs: CONFIG.commitTimeoutMs });
     }
 

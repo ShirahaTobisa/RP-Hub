@@ -152,7 +152,7 @@ result = await call('self-update-rollback', { ...baseEnv, CF_API_TOKEN: 'cf-toke
 assert.deepEqual(result.body, { ok: true, deployment: { id: 'dep-previous', url: 'https://dep-previous.rph-8me.pages.dev' } });
 console.log('PASS rollback switches to the deployment before the current one');
 
-// 站点已经在用官方 2.0.7：2026.12.11 及更早的测试版读不全它存的数据，换不回去；认不出版本的部署也按旧的算。
+// 站点已经在用官方 2.0.7：2026.12.13 及更早的测试版读不全它存的数据，换不回去；认不出版本的部署也按旧的算。
 const paged = { ...baseEnv, CF_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: 'acc-1', ASSETS: { fetch: async () => new Response('/* RP-Hub v2.0.7 */') } };
 calls.length = 0;
 result = await call('self-update-apply', paged);
@@ -160,7 +160,7 @@ assert.equal(result.status, 409);
 assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
 result = await call('self-update-rollback', paged);
 assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
-previousDeployment.deployment_trigger = { metadata: { commit_message: 'RP-Hub 测试版 2026.12.11（站内更新）' } };
+previousDeployment.deployment_trigger = { metadata: { commit_message: 'RP-Hub 测试版 2026.12.13（站内更新）' } };
 result = await call('self-update-rollback', paged);
 assert.equal(result.body.code, 'RP_HUB_RELEASE_DOWNGRADE_BLOCKED');
 assert.ok(!cfCalls().some((item) => item.init.method === 'POST'), 'a blocked downgrade must not deploy or roll back');
