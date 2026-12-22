@@ -125,8 +125,8 @@ app-update 的提交边界同样 fail closed：每次更新写入一个新的不
 
 `DB/char-store.js` 暴露冻结对象 `globalThis.RPHubCharStore`：
 
-- `loadAll()`：按 index 顺序加载逐卡记录；index 不存在但旧数组存在时先原子迁移；两者均不存在返回 `null`。
-- `saveAll(list, { force })`：用“JSON 长度 + FNV-1a”内存哈希只重写变化的卡；成员或顺序变化时重写 index；删除角色只删除该角色记录，不动聊天和记忆键。带 `force` 的只有官方 2.0.4～2.0.6 恢复云端备份的那一次：收到以后，这个页面里不带 `force` 的保存不再写（直接返回）；那次没存成，之后的照常收，已经挡掉的不补写。
+- `loadAll()`：按 index 顺序加载逐卡记录；旧数组存在时先原子迁移，index 也在就以逐卡记录为准、只补旧数组里多出来的卡（没打补丁的旧页面或脚本会绕过分卡存储写出旧数组）；两者均不存在返回 `null`。
+- `saveAll(list, { force })`：用“JSON 长度 + FNV-1a”内存哈希只重写变化的卡；成员或顺序变化时重写 index；删除角色只删除该角色记录，不动聊天和记忆键。库里有 index 而这个页面没读成功过时拒绝保存，免得拿空列表把卡删光。带 `force` 的只有官方 2.0.4～2.0.6 恢复云端备份的那一次：收到以后，这个页面里不带 `force` 的保存不再写（直接返回）；那次没存成，之后的照常收，已经挡掉的不补写。
 - `migrate()`：单个 readwrite 事务中写逐卡记录和 index，最后删除旧键；失败整体回滚。
 - `waitForPendingMutations()`：仅供 bootstrap 在失败 pull 释放 deferred 写入后等待角色 mutationQueue 清空。
 - `commitRestored(list, restore)`：给官方 2.0.7「恢复备份」用，`restore` 是官方 `createRestore()` 的结果。先校验角色卡，把改过的卡和新顺序用 `restore.stage` 暂存，再调 `restore.commit`：聊天、角色卡、顺序在官方那一笔事务里一起写完，失败整体回滚。官方提交时要往旧键写的整表只给它一个记号 `rph-restored`；`loadAll()` 遇到这个记号当作旧键不存在，下一次 `saveAll()` 把它删掉。插件直接读 `rp_hub_characters` 可能读到这个记号。

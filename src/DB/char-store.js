@@ -29,6 +29,7 @@
     const hashCache = new Map();
     let dbPromise = null;
     let mutationQueue = Promise.resolve();
+    let loaded = false; // 这个页面成功读过或写过角色卡；没有就不许整表保存，免得拿空列表把库里的卡删光
 
     function isPullRestoreInProgress() {
         return globalThis.RPH_R2_PULL_RESTORE_IN_PROGRESS === true;
@@ -193,6 +194,7 @@
     }
 
     function rememberPrepared(prepared) {
+        loaded = true;
         hashCache.clear();
         for (const { uuid, hash, avatar } of prepared) hashCache.set(uuid, { hash, avatar });
     }
@@ -203,14 +205,16 @@
         if (isPullRestoreInProgress()) return deferPersistenceMutation(migrateNow);
         let prepared, cards = null;
         await withStore(db, STORE_NAME, 'readwrite', (store, abort) => {
-            const legacy = store.get(LEGACY_KEY);
+            const index = store.get(INDEX_KEY), legacy = store.get(LEGACY_KEY);
             legacy.onsuccess = () => {
                 if (legacy.result === undefined) return;
                 try {
-                    prepared = prepareCards(legacy.result);
+                    // 已经分过卡又冒出整表（没打补丁的旧页面或脚本写的）：以分卡为准，只补整表里多出来的卡。
+                    const order = index.result === undefined ? [] : normalizeIndexOrder(index.result);
+                    prepared = prepareCards(legacy.result).filter(item => !order.includes(item.uuid));
                     cards = prepared.map(cloneCard);
                     prepared.forEach((item, index) => store.put(cards[index], item.key));
-                    store.put({ order: prepared.map(item => item.uuid) }, INDEX_KEY);
+                    store.put({ order: [...order, ...prepared.map(item => item.uuid)] }, INDEX_KEY);
                     store.delete(LEGACY_KEY);
                 } catch (error) { abort(error); }
             };
@@ -228,17 +232,13 @@
         const db = await openDatabase();
         const [indexValue, legacy] = await readValues(db, [INDEX_KEY, LEGACY_KEY]);
         const legacyValue = legacy === RESTORE_MARK ? undefined : legacy;
-        if (indexValue !== undefined && legacyValue !== undefined) {
-            throw new Error('检测到旧角色卡记录与分键索引同时存在，已停止加载以避免覆盖数据。');
+        if (legacyValue !== undefined) {
+            await migrate();
+            return loadAll();
         }
         if (indexValue === undefined) {
-            if (legacyValue === undefined) {
-                hashCache.clear();
-                return null;
-            }
-            // 两个 loadAll 同时跑时，排在后面的迁移会发现旧表已经没了、返回 null：这时按索引再读一遍，
-            // 别把"没数据"交出去（页面会当成没有角色，下次保存把分键全删光）。
-            return (await migrate()) ?? loadAll();
+            hashCache.clear();
+            return null;
         }
 
         const order = normalizeIndexOrder(indexValue);
@@ -255,6 +255,7 @@
             hashCache.set(uuid, { hash, avatar });
             cards.push(card);
         }
+        loaded = true;
         return cards;
     }
 
@@ -272,7 +273,8 @@
             legacy.onsuccess = () => {
                 try {
                     if (legacy.result === RESTORE_MARK) store.delete(LEGACY_KEY);
-                    else if (legacy.result !== undefined) throw new Error('旧角色卡记录仍存在，说明迁移尚未成功；已取消保存以保护原始数据。');
+                    else if (legacy.result !== undefined && index.result === undefined) throw new Error('旧角色卡记录仍存在，说明迁移尚未成功；已取消保存以保护原始数据。');
+                    if (index.result !== undefined && !loaded) throw new Error('角色卡还没有读取成功，已取消保存以保护原始数据。');
                     const oldOrder = index.result === undefined ? [] : normalizeIndexOrder(index.result);
                     for (const item of prepared) {
                         const cached = hashCache.get(item.uuid);

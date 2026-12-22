@@ -378,7 +378,37 @@ async function testRestoreSaveStopsPageSaves() {
     assert((await readRecord('rp_hub_character_force-a'))?.name === 'from backup', 'a page save overwrote a restored card');
 }
 
+// 分卡之外又冒出一份整表（旧页面或脚本绕过分卡存储写的）。要在别的测试之前跑：第一段测的是这个页面还没读成功过。
+async function testLegacyTableReappears() {
+    const store = window.RPHubCharStore;
+    const split = [
+        ['rp_hub_character_index', { order: ['a', 'b'] }],
+        ['rp_hub_character_a', { uuid: 'a', name: 'A' }],
+        ['rp_hub_character_b', { uuid: 'b', name: 'B' }]
+    ];
+    const names = (cards) => cards.map((card) => card.name).join(',');
+    const rejected = (promise) => promise.then(() => false, () => true);
+
+    await deleteDatabase();
+    await seedRecords([...split, ['rp_hub_characters', [{ uuid: 'x' }, { uuid: 'x' }]]]);
+    assert(await rejected(store.loadAll()), 'an unreadable legacy table was accepted');
+    assert(await rejected(store.saveAll([])), 'a page that never loaded its cards could save over them');
+    assert((await readRecord('rp_hub_character_a'))?.name === 'A', 'a failed load removed a card');
+
+    await seedRecords([['rp_hub_characters', [{ uuid: 'a', name: 'old A' }, { uuid: 'c', name: 'C' }]]]);
+    assert(names(await store.loadAll()) === 'A,B,C', 'split cards did not win over the legacy table, or its extra card was lost');
+    assert(await readRecord('rp_hub_characters') === undefined, 'merged legacy table was kept');
+
+    // 页面开着时冒出来：照常能存，下次打开再合并
+    const cards = await store.loadAll();
+    await seedRecords([['rp_hub_characters', []]]);
+    cards[0].name = 'A2';
+    await store.saveAll(cards);
+    assert(names(await store.loadAll()) === 'A2,B,C', 'a save was lost while a legacy table was present');
+}
+
 async function runStorageTests() {
+    await testLegacyTableReappears();
     await deleteDatabase();
     const legacyCards = [
         { uuid: 'char-a', name: 'A', avatar: 'data:a' },
