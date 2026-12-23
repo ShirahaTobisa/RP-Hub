@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { startHarness, initializeFixture, chromium, chrome, defaultUpstream } from './sync-195.helpers.mjs';
 
 const plugins = ['skins', 'navigation', 'preset-schemes', 'story-director', 'reading-tools', 'input-protection', 'variable-tools',
-    'reply-versions', 'library-tools', 'chat-state', 'image-presence', 'local-jquery', 'tts-reader', 'advice-inject'];
+    'reply-versions', 'library-tools', 'chat-state', 'image-presence', 'local-jquery', 'tts-reader', 'advice-inject', 'composer-toggle'];
 const harness = await startHarness({ upstream: defaultUpstream });
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 const page = await browser.newPage({ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' });

@@ -2,8 +2,40 @@
 // 选了哪个模型，请求就自动发到它所在的供应商，地址和密钥跟着换。RPH 设置里当前选的供应商（主供应商）自动包含、最优先。
 // 只改发往主供应商地址的请求（聊天、记忆总结与向量、UI 分析、识图，以及角色卡生成页、小说页里的请求）；
 // 被别的插件（如柳贯一分流）改到其他地址的请求不动。同名模型按面板里的顺序，取排在前面的供应商。
+// 聊天主模型从三个槽位加到五个；多出的两个存在官方设置里，名字和柳贯一的五槽一样，两边换着用不用重选。
 RPHubSDK.register({
-    id: 'multi-provider', name: '多供应商模型', version: '1.0.1', requiresApi: 3,
+    id: 'multi-provider', name: '多供应商模型', version: '1.1.0', requiresApi: 6,
+    beforeMount({ options, root }) {
+        const swap = (text, pairs) => pairs.reduce((result, [from, to]) => {
+            if (result.split(from).length !== 2) throw new Error('官方代码对不上：' + from);
+            return result.replace(from, () => to);
+        }, text);
+        try {
+            // 柳贯一自带五槽，开着时由它来改。
+            if (JSON.parse(localStorage.getItem('rp_hub_workshop_modules_v1') || '[]').some((entry) => entry.id === 'liuguanyi' && entry.enabled)) return;
+            const setup = swap(String(options.setup), [
+                ['fastModel: DEFAULT_API_CONFIG.fastModel', "fastModel: DEFAULT_API_CONFIG.fastModel, fourthModel: '', fifthModel: ''"],
+                ['if (newModel !== settings.fastModel && newModel !== settings.balancedModel) {', 'if (!chatModelSlots.value.some(slot => slot.model === newModel)) {'],
+                ['if (newModel === settings.fastModel) {', "if (newModel && newModel === settings.fourthModel) {\n                currentModelMode.value = 'fourth';\n            } else if (newModel && newModel === settings.fifthModel) {\n                currentModelMode.value = 'fifth';\n            } else if (newModel === settings.fastModel) {"],
+                ["{ mode: 'fast', model: settings.fastModel }", "{ mode: 'fast', model: settings.fastModel }, { mode: 'fourth', model: settings.fourthModel }, { mode: 'fifth', model: settings.fifthModel }"],
+                ['const [qualityModel, balancedModel, fastModel] = models;', "const [qualityModel, balancedModel, fastModel, fourthModel, fifthModel] = models;\n            settings.fourthModel = fourthModel || '';\n            settings.fifthModel = fifthModel || '';"]
+            ]);
+            const html = swap(root.innerHTML, [
+                ['settings.balancedModel, settings.fastModel]"', 'settings.balancedModel, settings.fastModel, settings.fourthModel, settings.fifthModel]"'],
+                ['settings.fastModel].filter(Boolean).length', 'settings.fastModel, settings.fourthModel, settings.fifthModel].filter(Boolean).length'],
+                ['/ 3 个槽位', '/ 5 个槽位']
+            ]);
+            const compiled = (0, eval)(`(${setup.replace(/^setup\s*\(/, 'function setup(')})`);
+            const modal = window.RPHubComponents.ModelSelectorModal;
+            modal.watch = { ...modal.watch, show(visible) {
+                if (!visible || this.target !== 'quickModels') return;
+                this.activeSlot = 0;
+                this.draftSlotModels = this.slotModels.map((model) => model || '');
+            } };
+            options.setup = compiled;
+            root.innerHTML = html;
+        } catch (error) { console.warn('[多供应商模型] 五个槽位未启用，保留官方三个', error); }
+    },
     init(ctx) {
         'use strict';
         const read = (key, fallback) => { try { return JSON.parse(ctx.storage.get(key)) ?? fallback; } catch (_) { return fallback; } };
@@ -15,7 +47,7 @@ RPHubSDK.register({
         let custom = read('custom', []);
         let routes = read('routes', {});
         // 名称照 RPH 设置页：聊天主模型的三个槽位、变量分析模型；识图模型是旧版 RPH 的。
-        const SLOTS = [['qualityModel', '聊天主模型（槽位 1）'], ['balancedModel', '聊天主模型（槽位 2）'], ['fastModel', '聊天主模型（槽位 3）'], ['visionModel', '识图模型'], ['uiTemplateModel', '变量分析模型']];
+        const SLOTS = [['qualityModel', '聊天主模型（槽位 1）'], ['balancedModel', '聊天主模型（槽位 2）'], ['fastModel', '聊天主模型（槽位 3）'], ['fourthModel', '聊天主模型（槽位 4）'], ['fifthModel', '聊天主模型（槽位 5）'], ['visionModel', '识图模型'], ['uiTemplateModel', '变量分析模型']];
 
         const settings = () => ctx.app.get('settings') || {};
         const endpoint = (base, path) => {
@@ -115,6 +147,9 @@ RPHubSDK.register({
             routed.__multiProvider = true;
             win.fetch = routed;
         }
+
+        // 快捷面板里的选中底色按三个槽位算高度，五个时改算法。
+        ctx.ui.addStyle?.('.chat-model-slots:has(> button:nth-of-type(5)) > .segmented-switch__indicator { height: calc((100% - 2rem) / 5); }');
 
         installRouter(window);
         // 角色卡生成页、小说页是同源的嵌入页面，加载后会先给主页面发消息；收到时把它们的请求也接管。

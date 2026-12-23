@@ -138,6 +138,38 @@ try {
     await load();
     assert.deepEqual(await ask('c-model'), { host: 'c.example', path: '/v1/chat/completions', auth: 'Bearer c-key', model: 'c-model' });
     console.log('PASS a provider added in the panel is listed and used, and routing survives a reload');
+
+    // 五个槽位：在官方选择框里选第 4、5 个，快捷面板切过去能用，槽位 1 不被改，刷新后还在。
+    await page.setViewportSize({ width: 390, height: 780 });
+    const slots = async () => (await app('chatModelSlots')).map((slot) => slot.model);
+    assert.equal((await slots()).length, 5);
+    await app('fetchModels', true);
+    await app('openModelSelector', 'quickModels');
+    const strip = page.getByRole('group', { name: '聊天主模型槽位' }).getByRole('button');
+    assert.equal(await strip.count(), 5);
+    for (const [index, model] of [[3, 'c-model'], [4, 'deepseek-chat']]) {
+        await strip.nth(index).click();
+        await page.locator(`.model-selector-list button[aria-label="${model}"]`).click();
+    }
+    if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + '/slots-selector.png' });
+    const chosen = await slots();
+    assert.deepEqual(chosen.slice(3), ['c-model', 'deepseek-chat']);
+    await setApp('showModelSelector', false);
+    await setApp('currentView', 'chat');
+    await page.locator('button[aria-controls="chat-quick-panel"]').click();
+    const quick = page.locator('.chat-model-slots > button');
+    await quick.nth(4).click();
+    await page.waitForTimeout(500);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + '/slots-quick.png' });
+    assert.equal(await app('modelMode'), 'fifth');
+    const [mark, row5] = [await page.locator('.chat-model-slots > .segmented-switch__indicator').boundingBox(), await quick.nth(4).boundingBox()];
+    assert.ok(Math.abs(mark.y - row5.y) < 2 && Math.abs(mark.height - row5.height) < 2, 'the highlight covers the fifth slot');
+    await page.evaluate(() => globalThis.RPH_R2_FLUSH_PERSISTENCE());
+    await load();
+    await page.waitForFunction(() => { const a = document.querySelector('#app').__vue_app__; return (a._instance?.proxy || a._container._vnode.component.proxy).settings.model === 'deepseek-chat'; });
+    assert.deepEqual(await slots(), chosen);
+    assert.equal(await app('modelMode'), 'fifth');
+    console.log('PASS five chat model slots can be picked, switched to and survive a reload');
 } finally {
     await browser.close();
     await harness.close();

@@ -82,6 +82,9 @@
   "DB/modules/chat-state.js": [
     "src/DB/modules/chat-state.js"
   ],
+  "DB/modules/composer-toggle.js": [
+    "src/DB/modules/composer-toggle.js"
+  ],
   "DB/modules/custom-image.js": [
     "src/DB/modules/custom-image.js"
   ],
@@ -98,6 +101,9 @@
   ],
   "DB/modules/image-presence.js": [
     "src/DB/modules/image-presence.js"
+  ],
+  "DB/modules/image-prompt-edit.js": [
+    "src/DB/modules/image-prompt-edit.js"
   ],
   "DB/modules/library-tools.js": [
     "src/DB/modules/library-tools.js"

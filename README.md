@@ -73,6 +73,8 @@ npm run build
 | [chat-no-timeout.js](DB/modules/chat-no-timeout.js) | 聊天防超时：取消主聊天前端等待响应的超时，保留手动停止；首次导入需刷新两次，停用后刷新恢复。服务端主动断开仍会结束请求。功能参考柳贯一增强（作者苏萝萝） |
 | [input-protection.js](DB/modules/input-protection.js) | 发送内容保护：手动开启后，在本轮用户原话中插入不可见分隔符，保留聊天记录和世界书原文 |
 | [image-presence.js](DB/modules/image-presence.js) | 生图主角出镜：在生图设置中选择自然出镜、遮脸背影或第一视角 |
+| [composer-toggle.js](DB/modules/composer-toggle.js) | 隐藏输入栏：聊天页顶栏加一个按钮，收起或显示输入栏 |
+| [image-prompt-edit.js](DB/modules/image-prompt-edit.js) | 自动生图世界书编辑：世界书里「自动生图」改过的内容会保留，不再变回默认 |
 | [local-jquery.js](DB/modules/local-jquery.js) | 本地 jQuery：状态栏和角色卡界面共用插件内置的 jQuery 3.7.1，免去这项外网加载 |
 | [chat-state.js](DB/modules/chat-state.js) | 聊天完整导入导出：聊天文件带上各分支的记忆和状态栏数值，支持 MyRP 同格式文件和原有聊天文件 |
 | [library-tools.js](DB/modules/library-tools.js) | 世界书、预设、正则搜索；设置页的个人、接口、数据、全部页签 |
