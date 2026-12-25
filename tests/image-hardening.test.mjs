@@ -798,7 +798,7 @@ async function testRouteIsolationAndUpdateOverlayRemainsMainlineBehavior() {
         current: {
             upstreamTag: '9.9.9',
             upstreamSha: 'stale',
-            patchRevision: 'r2-character-split-e2b-v7',
+            patchRevision: 'r2-character-split-e2b-v8',
             slot: 'current',
             files: [{ path: 'assets/js/app.js', key: 'ignored' }]
         },

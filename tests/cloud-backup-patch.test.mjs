@@ -114,6 +114,13 @@ assert.ok(!app207.code.includes('RPHubCharStore'));
 assert.ok(app207.code.includes('if (avatarDisplayCache.url) URL.revokeObjectURL(avatarDisplayCache.url);\n                avatarDisplayCache = { source: \'\', url: \'\' };\n                return source;'), '头像缓存释放照打');
 console.log('PASS 2.0.7 app.js gets only the persistence bridge and the avatar cache fix');
 
+const memoryCheck = "\n                if (batch.some(job => !job.sourceUserText.trim())) {\n                    throw new Error('部分总结找不到用户原输入');\n                }\n                next();";
+for (const eol of ['\n', '\r\n']) {
+    const source = (upstreamApp207 + memoryCheck).replaceAll('\n', eol);
+    assert.equal(patchRpHubAppJs(source, { version: '2.0.7' }).code, (app207.code + '\n                next();').replaceAll('\n', eol));
+}
+console.log('PASS a summary without user text no longer stops the memory vectors');
+
 rejectsAt(patchRpHubAppJs, upstreamApp207.replace('        const saveConversationMutationNow = async () => {', '        const saveConversationMutationNow = async () => {};\n        const saveConversationMutationNow = async () => {'), 'pattern-match', '两处插入点');
 rejectsAt(patchRpHubAppJs, `${upstreamApp207}\nglobalThis.RPH_R2_FLUSH_PERSISTENCE = null;`, 'pattern-match', '原文已有桥');
 rejectsAt(patchRpHubAppJs, `${upstreamApp207}\nprepareListSave('characters', 'all', []);`, 'pattern-match', '换了办法存角色卡整表');

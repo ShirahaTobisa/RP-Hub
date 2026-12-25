@@ -5440,9 +5440,6 @@ const app = createApp({
             for (let offset = 0; offset < jobs.length; offset += SUMMARY_EMBEDDING_BATCH_SIZE) {
                 if (!isCurrent()) return completed;
                 const batch = jobs.slice(offset, offset + SUMMARY_EMBEDDING_BATCH_SIZE);
-                if (batch.some(job => !job.sourceUserText.trim())) {
-                    throw new Error('部分总结找不到用户原输入，无法生成坐标，请重新补录对应对话');
-                }
                 const vectors = await requestMemoryEmbeddings(batch.map(job => buildSummaryEmbeddingText({
                     ...job.memory, sourceUserText: job.sourceUserText
                 })), signal, model);

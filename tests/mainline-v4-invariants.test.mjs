@@ -25,7 +25,7 @@ function normalizedWorkerSegment(source, startMarker, endMarker) {
 }
 
 const protectedFiles = new Map([
-    ['assets/js/app.js', 'F7161759C64116E1B1EA86F9A97AF7680C4FF15B06FEAF8FCAC87D68792432FE'],
+    ['assets/js/app.js', '5C7F1F7A5446D2CC327E2D6A914B0C86764E4DDDFBA7A7464B7EC616CE5C448E'],
     ['scripts/rebuild.mjs', 'BFD59ECA2596E37C55583146FFB8CFE48656B9C4AF81E9ACA606B833C02302DC']
 ]);
 

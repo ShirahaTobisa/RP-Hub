@@ -1,5 +1,5 @@
 export const RP_HUB_APP_PATH = 'assets/js/app.js';
-export const RP_HUB_APP_PATCH_REVISION = 'r2-character-split-e2b-v7';
+export const RP_HUB_APP_PATCH_REVISION = 'r2-character-split-e2b-v8';
 
 export const APP_PATCH_MODES = Object.freeze({
     characterSave: Object.freeze({
@@ -656,6 +656,14 @@ function releaseStaleAvatarCache(code, version) {
         ].join(eol), version, 'avatar-display-cache', 'avatar-display-cache');
 }
 
+// 官方做记忆向量时，只要有一条总结找不到用户文字（那轮只发了图），就整批报错停下，后面的向量和二次压缩都做不了。
+// 去掉这道检查，那一条只用总结做向量。官方改掉以后这里自然匹配不到，不拦更新。
+const MEMORY_USER_TEXT_CHECK = /^[ \t]*if \(batch\.some\(job => !job\.sourceUserText\.trim\(\)\)\) \{\r?\n[ \t]*throw new Error\([^\r\n]*\);\r?\n[ \t]*\}\r?\n/m;
+
+function applySmallFixes(code, version) {
+    return releaseStaleAvatarCache(code, version).replace(MEMORY_USER_TEXT_CHECK, '');
+}
+
 // 上游 2.0.7 起存储层重写（批量写 setStoredValues、聊天只存改动的小块）：保存成不成官方自己就返回真假，
 // 整表读写角色卡的地方由页面里的存储对象接管（src/sync/config.js），不再改上游的保存代码，这里只插存盘用的桥。
 const RUNTIME_STORAGE_SIGNATURE = /\bsetStoredValues\b/;
@@ -684,7 +692,7 @@ function patchRuntimeStorageAppJs(source, version) {
         rejectPatch(version, 'pattern-match', { detected });
     }
     return {
-        code: releaseStaleAvatarCache(bridged, version),
+        code: applySmallFixes(bridged, version),
         report: {
             revision: RP_HUB_APP_PATCH_REVISION,
             storageExternalized: true,
@@ -744,7 +752,7 @@ export function patchRpHubAppJs(source, options = {}) {
         rejectPatch(options.version, 'pattern-match', { detected });
     }
 
-    code = releaseStaleAvatarCache(code, options.version);
+    code = applySmallFixes(code, options.version);
     const pullRestoreWriteGates = applyPullRestoreWriteGates(code, options.version);
     const hardened = hardenPersistenceReturnSemantics(code, options.version, pullRestoreWriteGates.edits);
     code = hardened.code;

@@ -46,11 +46,13 @@ try {
     console.log(`PASS the package carries upstream ${marker.tag} as published, with only app.js and cloud-backup.js patched, plus our shell`);
 
     const appSource = fs.readFileSync(path.join(dist, 'assets/js/app.js'), 'utf8');
+    assert.ok(!appSource.includes('部分总结找不到用户原输入'), '只发图的一轮会让记忆向量整批停下');
     const avatarStart = appSource.indexOf('        let avatarDisplayCache =');
     if (avatarStart >= 0) {
         const liveUrls = new Set();
         let nextUrl = 0;
         const context = {
+            defaultAvatar: '',
             currentCharacter: { value: { avatar: 'data:image/png;base64,' + 'A'.repeat(1_000_000) } },
             computed: read => ({ get value() { return read(); } }),
             atob: () => '\0', Uint8Array, Blob,
